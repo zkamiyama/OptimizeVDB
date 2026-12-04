@@ -1,12 +1,18 @@
 name: Development installer smoke
 on:
   push:
+    branches: ['**']
     paths: ['packaging/**', 'scripts/package.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      rc_tag:
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: package-${{ github.ref }}
+  group: package-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   package:
@@ -18,6 +24,13 @@ jobs:
     timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
+      - name: Check RC redistribution approval
+        if: inputs.rc_tag != ''
+        shell: bash
+        env:
+          RC_TAG: ${{ inputs.rc_tag }}
+          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+        run: python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$(git rev-parse HEAD)"
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
@@ -45,13 +58,14 @@ jobs:
         run: pixi run -e package python -m scripts.render_smoke
       - name: Build and smoke-test native installer (reuse compiled workers)
         shell: bash
+        env:
+          RC_TAG: ${{ inputs.rc_tag }}
         run: |
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            pixi run -e package python -m scripts.package --installer-smoke --resolve-linux-build-deps
-          else
-            pixi run -e package python -m scripts.package --installer-smoke
-          fi
-      # Public repository: no executable payload upload before licensing review.
+          args=(--installer-smoke)
+          if [[ "$RUNNER_OS" == "Linux" ]]; then args+=(--resolve-linux-build-deps); fi
+          if [[ -n "$RC_TAG" ]]; then args+=(--rc-tag "$RC_TAG"); fi
+          pixi run -e package python -m scripts.package "${args[@]}"
+      # Ordinary development CI remains report-only.
       - uses: actions/upload-artifact@v4
         with:
           name: package-report-${{ matrix.os }}
@@ -60,3 +74,19 @@ jobs:
             dist/package-report.json
             dist/OptimizeVDB/notices/*.json
             dist/OptimizeVDB/notices/*lock
+      - name: Collect approved tested RC assets
+        if: inputs.rc_tag != ''
+        shell: bash
+        env:
+          RC_TAG: ${{ inputs.rc_tag }}
+          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+          MATRIX_OS: ${{ matrix.os }}
+        run: pixi run -e package python -m scripts.rc_release bundle --tag "$RC_TAG" --sha "$(git rev-parse HEAD)" --runner "$MATRIX_OS"
+      - uses: actions/upload-artifact@v4
+        if: inputs.rc_tag != ''
+        with:
+          name: rc-package-${{ matrix.os }}
+          path: rc-assets/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

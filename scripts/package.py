@@ -221,11 +221,12 @@ def stage(renderer_dir,renderer_prefix):
             (notices/f"{label}-dependencies.json").write_text(json.dumps(records,indent=2),encoding="utf-8")
     return app
 
-def linux_package(app, *, resolve_build_deps=False):
+def linux_package(app, *, resolve_build_deps=False, release_version=VERSION):
     arch={"x86_64":"amd64","aarch64":"arm64"}.get(platform.machine())
     if not arch:
         raise RuntimeError("Unsupported Linux architecture")
-    output=DIST/f"OptimizeVDB-{VERSION}-{arch}.deb"
+    output=DIST/f"OptimizeVDB-{release_version}-{arch}.deb"
+    deb_version=release_version.replace("-rc.","~rc.")
     with tempfile.TemporaryDirectory(prefix="ovdb-deb-") as tmp:
         root=Path(tmp)/"debian/optimizevdb"
         payload=root/"opt/optimizevdb"
@@ -244,7 +245,7 @@ def linux_package(app, *, resolve_build_deps=False):
         depends=dependency_list(root,resolve_build_deps=resolve_build_deps)
         print("Debian runtime Depends: "+depends,flush=True)
         (control/"control").write_text(
-            f"Package: optimizevdb\nVersion: {VERSION}\nArchitecture: {arch}\n"
+            f"Package: optimizevdb\nVersion: {deb_version}\nArchitecture: {arch}\n"
             "Maintainer: OptimizeVDB contributors\n"
             f"Depends: {depends}\n"
             "Section: graphics\nPriority: optional\n"
@@ -252,8 +253,8 @@ def linux_package(app, *, resolve_build_deps=False):
         run("dpkg-deb","--root-owner-group","--build",root,output)
     return output
 
-def mac_package(app):
-    output=DIST/f"OptimizeVDB-{VERSION}-{platform.machine()}.pkg"
+def mac_package(app, *, release_version=VERSION):
+    output=DIST/f"OptimizeVDB-{release_version}-{platform.machine()}.pkg"
     with tempfile.TemporaryDirectory(prefix="ovdb-pkg-") as tmp:
         root=Path(tmp)
         contents=root/"Applications/OptimizeVDB.app/Contents"
@@ -273,8 +274,8 @@ def mac_package(app):
             "--version",VERSION,"--install-location","/",output)
     return output
 
-def windows_package(app):
-    output=DIST/f"OptimizeVDB-{VERSION}-win64-setup.exe"
+def windows_package(app, *, release_version=VERSION):
+    output=DIST/f"OptimizeVDB-{release_version}-win64-setup.exe"
     makensis=shutil.which("makensis")
     if not makensis:
         fallback=Path(sys.prefix)/"Library/bin/makensis.exe"
@@ -344,22 +345,27 @@ def main():
     p.add_argument("--installer-smoke",action="store_true")
     p.add_argument("--resolve-linux-build-deps",action="store_true",
                    help="Opt in to APT installation of scanner prerequisites on a disposable Linux builder")
+    p.add_argument("--rc-tag", default="", help="Versioned RC installer filenames and Debian prerelease version")
     a=p.parse_args()
+    release_version=VERSION
+    if a.rc_tag:
+        from scripts.rc_release import validate_tag
+        release_version=validate_tag(a.rc_tag, VERSION)
     if a.resolve_linux_build_deps and not sys.platform.startswith("linux"):
         p.error("--resolve-linux-build-deps requires Linux")
     app=stage(a.renderer_dir.resolve(),a.renderer_prefix.resolve())
     if sys.platform.startswith("linux"):
-        installer=linux_package(app,resolve_build_deps=a.resolve_linux_build_deps)
+        installer=linux_package(app,resolve_build_deps=a.resolve_linux_build_deps,release_version=release_version)
         smoke(app)
     else:
         smoke(app)
-        installer=windows_package(app) if os.name=="nt" else mac_package(app)
+        installer=windows_package(app,release_version=release_version) if os.name=="nt" else mac_package(app,release_version=release_version)
     if a.installer_smoke:
         smoke_installer(installer)
     report={"installer":installer.name,"bytes":installer.stat().st_size,
             "sha256":digest(installer),"platform":platform.platform(),
             "staged_smoke":"passed","installer_smoke":"passed" if a.installer_smoke else "not run",
-            "signed":False,"published":False}
+            "signed":False,"published":False,"release_tag":a.rc_tag or None}
     if sys.platform.startswith("linux"):
         report["deb_depends"]=run("dpkg-deb","-f",installer,"Depends",capture=True).stdout.strip()
         report["installer_smoke_environment"]="ubuntu:24.04 (APT, clean container)" if a.installer_smoke else None

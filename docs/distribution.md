@@ -5,7 +5,7 @@
 1. Install Pixi. Windows requires Visual Studio C++ Build Tools and Windows SDK (x64 developer shell); macOS needs Xcode tools. Linux package baseline is Ubuntu 24.04.
 2. Run `pixi run --manifest-path renderer/pixi.toml build`.
 3. Run `pixi run -e package package`. The installer and SHA-256 report appear in dist/.
-4. On a disposable machine, use `pixi run -e package package --installer-smoke` for a relocated payload test. Windows performs a silent install/uninstall; macOS expands the pkg and tests the contained app; Linux extracts the deb and tests the relocated payload. Actual macOS Installer and Linux package-manager installation on clean machines are release gates.
+4. On a disposable machine, use `pixi run -e package package --installer-smoke` for a relocated payload test. Windows performs a silent install/uninstall; macOS expands the pkg and tests the contained app; Linux installs the actual DEB using APT inside a clean Ubuntu 24.04 container. Actual macOS Installer testing on clean machines remains a stable release gate.
 
 | OS | Format | Install layout |
 |---|---|---|
@@ -36,4 +36,4 @@ Real EmberGen cache benchmarks, supported DCC versions, actual clean-machine ins
 
 ## CI cost control
 
-Normal optimizer changes run the short core/GUI CI. The longer Hydra CPU workflow runs for renderer-source/protocol changes. The installer workflow runs for packaging, pinned renderer dependency and package-manifest changes or manual dispatch; it builds the renderer once per OS and reuses the native build for render and packaged-app smoke. Long workflow jobs finish their running revision rather than being killed at every push. Before release, dispatch the installer workflow on the exact candidate revision (a passing older SHA is not sufficient).
+Normal optimizer changes run the short core/GUI CI. The longer Hydra CPU workflow runs for renderer-source/protocol changes. The installer workflow runs for packaging, pinned renderer dependency and package-manifest changes or manual dispatch; it builds the renderer once per OS and reuses the native build for render and packaged-app smoke. Long workflow jobs finish their running revision rather than being killed at every push. Before release, use the [RC release workflow](rc-release.md), which reruns all three CI gates on the exact candidate revision (a passing older SHA is not sufficient).

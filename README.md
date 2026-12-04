@@ -46,6 +46,6 @@ pixi run --manifest-path renderer/pixi.toml build
 pixi run -e package package
 ```
 
-The OS-native installer is built from a shared onedir Python/Qt payload with private native worker runtime dependencies. See [distribution and GPU validation](docs/distribution.md). No binaries are published before license review; CI only uploads reports. GPU tests require actual isolated hardware.
+The OS-native installer is built from a shared onedir Python/Qt payload with private native worker runtime dependencies. See [distribution and GPU validation](docs/distribution.md) and [RC release automation](docs/rc-release.md). No binaries are published before license review; ordinary CI only uploads reports. GPU tests require actual isolated hardware.
 
 To select particular grids for half storage, use `--precision half --half-grid density --half-grid temperature` or the GUI grid inspector. Missing or unsupported selected grids fail rather than silently being ignored. Use `--jobs 2` (or the GUI Frame workers control) for bounded frame parallelism; the default is one to limit RAM use.
