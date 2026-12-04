@@ -2,7 +2,7 @@
 
 Cross-platform OpenVDB sequence optimizer for VFX, including EmberGen → Blender / Unreal Engine workflows.
 
-**Development status: native/CLI and desktop optimizer implementation; not a production release.** Standalone Cycles preview is experimental; installers are planned.
+**Development status: native/CLI and desktop optimizer implementation; not a production release.** Standalone Cycles preview and native installers are experimental.
 
 Originals are never modified by the application. Output defaults to an Optimized subdirectory alongside the source. Existing outputs are rejected.
 
@@ -38,3 +38,12 @@ pixi run -e desktop gui
 ```
 
 The Compare / Render tab supports source and optimized frame selection, orbit/zoom, device discovery, matched progressive sample checkpoints, split, wipe and linear RGB difference. The default is concurrent A/B rendering. Turn off concurrency if memory is limited. The current implementation rebuilds Cycles sessions per sample chunk; persistent sessions are a performance follow-up. See [renderer](docs/renderer.md). Real GPU support is not verified merely by device detection.
+
+## Development installers
+
+```sh
+pixi run --manifest-path renderer/pixi.toml build
+pixi run -e package package
+```
+
+The OS-native installer is built from a shared onedir Python/Qt payload with private native worker runtime dependencies. See [distribution and GPU validation](docs/distribution.md). No binaries are published before license review; CI only uploads reports. GPU tests require actual isolated hardware.

@@ -1,0 +1,269 @@
+"""Build unsigned development installers and test a relocated application payload."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT=Path(__file__).resolve().parents[1]
+DIST=ROOT/"dist"
+SUFFIX=".exe" if os.name=="nt" else ""
+VERSION="0.1.0"
+MAC=sys.platform=="darwin"
+
+def run(*args,env=None,cwd=ROOT,capture=False):
+    return subprocess.run([str(x) for x in args],check=True,cwd=cwd,env=env,
+                          text=True,capture_output=capture)
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+def clean_runtime_env(directory=None):
+    env=os.environ.copy()
+    for key in ("LD_LIBRARY_PATH","LD_LIBRARY_PATH_ORIG","DYLD_LIBRARY_PATH",
+                "DYLD_FALLBACK_LIBRARY_PATH","PYTHONPATH","PYTHONHOME",
+                "OPTIMIZEVDB_WORKER","OPTIMIZEVDB_RENDERER","OPTIMIZEVDB_RENDERER_PREFIX",
+                "QT_PLUGIN_PATH","QML2_IMPORT_PATH"):
+        env.pop(key,None)
+    env["PATH"]=os.pathsep.join(p for p in env.get("PATH","").split(os.pathsep)
+                                if ".pixi" not in p.lower() and "conda" not in p.lower())
+    if directory is not None:
+        env["PATH"]=str(directory)+os.pathsep+env["PATH"]
+    env["QT_QPA_PLATFORM"]="offscreen"
+    return env
+
+def copy_unique(src,dst):
+    if dst.exists():
+        if digest(src)!=digest(dst):
+            raise RuntimeError(f"Runtime filename collision: {dst.name}")
+    else:
+        shutil.copy2(src,dst)
+
+def is_binary(path):
+    if not path.is_file():
+        return False
+    with path.open("rb") as f:
+        magic=f.read(4)
+    return magic==b"\x7fELF" or magic in (b"\xcf\xfa\xed\xfe",b"\xfe\xed\xfa\xcf",
+                                         b"\xca\xfe\xba\xbe",b"\xbe\xba\xfe\xca")
+
+def relocate(folder):
+    if os.name=="nt":
+        return
+    for f in sorted(folder.iterdir()):
+        if not is_binary(f):
+            continue
+        if MAC:
+            deps=run("otool","-L",f,capture=True).stdout.splitlines()[1:]
+            for line in deps:
+                old=line.strip().split(" (compatibility",1)[0]
+                if not old or old.startswith(("/System/Library/","/usr/lib/")):
+                    continue
+                basename=Path(old).name
+                if basename==f.name and f.suffix==".dylib":
+                    continue
+                if not (folder/basename).is_file():
+                    raise RuntimeError(f"Cannot relocate {f.name}: {old}")
+                run("install_name_tool","-change",old,"@loader_path/"+basename,f)
+            if f.suffix==".dylib":
+                run("install_name_tool","-id","@loader_path/"+f.name,f)
+            run("codesign","--force","--sign","-",f)
+        else:
+            run("patchelf","--set-rpath","$ORIGIN",f)
+
+def stage_worker(executable,prefix,destination,resources=None):
+    if not executable.is_file():
+        raise FileNotFoundError(executable)
+    destination.mkdir(parents=True,exist_ok=True)
+    if resources is not None:
+        for src in resources.iterdir():
+            if src.name in {"cycles","cycles.exe","cycles_precompute","cycles_precompute.exe"}:
+                continue
+            dst=destination/src.name
+            if src.is_dir():
+                shutil.copytree(src,dst,dirs_exist_ok=True,symlinks=False)
+            elif src.is_file():
+                copy_unique(src,dst)
+    copy_unique(executable,destination/executable.name)
+    with tempfile.TemporaryDirectory(prefix="ovdb-deps-") as tmp:
+        out=Path(tmp)/"deps.txt"
+        env=os.environ.copy()
+        lib=prefix/("Library/bin" if os.name=="nt" else "lib")
+        if os.name=="nt":
+            env["PATH"]=str(lib)+os.pathsep+env.get("PATH","")
+        elif MAC:
+            env["DYLD_FALLBACK_LIBRARY_PATH"]=str(lib)
+        else:
+            env["LD_LIBRARY_PATH"]=str(lib)
+        run("cmake",f"-DWORKER={executable.as_posix()}",f"-DPREFIX={prefix.as_posix()}",
+            f"-DOUTPUT={out.as_posix()}","-P",ROOT/"packaging/runtime_deps.cmake",env=env)
+        for line in out.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                libpath=Path(line)
+                copy_unique(libpath,destination/libpath.name)
+    relocate(destination)
+
+def stage(renderer_dir,renderer_prefix):
+    DIST.mkdir(exist_ok=True)
+    app=DIST/"OptimizeVDB"
+    if app.exists():
+        shutil.rmtree(app)
+    run(sys.executable,"-m","PyInstaller","--noconfirm","--distpath",DIST,
+        "--workpath",ROOT/"build/pyinstaller",ROOT/"packaging/OptimizeVDB.spec")
+    stage_worker(ROOT/"build/native"/("optimizevdb-worker"+SUFFIX),Path(sys.prefix),app/"native")
+    stage_worker(renderer_dir/("optimizevdb-render-worker"+SUFFIX),renderer_prefix,
+                 app/"renderer",resources=renderer_dir)
+    notices=app/"notices"
+    notices.mkdir()
+    for filename in ("LICENSE","LICENSE.txt","COPYING","NOTICE"):
+        f=ROOT/"build/cycles-src"/filename
+        if f.is_file():
+            shutil.copy2(f,notices/("Cycles-"+filename))
+    (notices/"cycles-pin.txt").write_text((ROOT/"renderer/cycles-pin.txt").read_text(),encoding="utf-8")
+    for p in (ROOT/"pixi.lock",ROOT/"renderer/pixi.lock"):
+        if p.is_file():
+            shutil.copy2(p,notices/(("renderer-" if p.parent.name=="renderer" else "")+p.name))
+    for label,prefix in (("app",Path(sys.prefix)),("renderer",renderer_prefix)):
+        meta=prefix/"conda-meta"
+        if meta.is_dir():
+            records=[]
+            for p in sorted(meta.glob("*.json")):
+                d=json.loads(p.read_text(encoding="utf-8"))
+                records.append({k:d.get(k) for k in ("name","version","build","license","url")})
+            (notices/f"{label}-dependencies.json").write_text(json.dumps(records,indent=2),encoding="utf-8")
+    return app
+
+def linux_package(app):
+    arch={"x86_64":"amd64","aarch64":"arm64"}.get(platform.machine())
+    if not arch:
+        raise RuntimeError("Unsupported Linux architecture")
+    output=DIST/f"OptimizeVDB-{VERSION}-{arch}.deb"
+    with tempfile.TemporaryDirectory(prefix="ovdb-deb-") as tmp:
+        root=Path(tmp)
+        payload=root/"opt/optimizevdb"
+        payload.parent.mkdir(parents=True)
+        shutil.copytree(app,payload,symlinks=True)
+        desktop=root/"usr/share/applications"
+        desktop.mkdir(parents=True)
+        (desktop/"optimizevdb.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=OptimizeVDB\nExec=/opt/optimizevdb/OptimizeVDB\nCategories=Graphics;\nTerminal=false\n",encoding="utf-8")
+        commands=root/"usr/bin"; commands.mkdir(parents=True)
+        cli=commands/"optimizevdb"
+        cli.write_text('#!/bin/sh\nexec /opt/optimizevdb/OptimizeVDB-cli "$@"\n',encoding="utf-8")
+        cli.chmod(0o755)
+        control=root/"DEBIAN"; control.mkdir()
+        (control/"control").write_text(
+            f"Package: optimizevdb\nVersion: {VERSION}\nArchitecture: {arch}\n"
+            "Maintainer: OptimizeVDB contributors\n"
+            "Depends: libc6 (>= 2.39), libgl1, libegl1, libxkbcommon-x11-0, libxcb-cursor0, libxcb-xinerama0\n"
+            "Section: graphics\nPriority: optional\n"
+            "Description: Experimental OpenVDB optimizer and Cycles comparison tool\n",encoding="utf-8")
+        run("dpkg-deb","--root-owner-group","--build",root,output)
+    return output
+
+def mac_package(app):
+    output=DIST/f"OptimizeVDB-{VERSION}-{platform.machine()}.pkg"
+    with tempfile.TemporaryDirectory(prefix="ovdb-pkg-") as tmp:
+        root=Path(tmp)
+        contents=root/"Applications/OptimizeVDB.app/Contents"
+        payload=contents/"Resources/payload"
+        payload.parent.mkdir(parents=True)
+        shutil.copytree(app,payload,symlinks=True)
+        macos=contents/"MacOS"; macos.mkdir()
+        launcher=macos/"OptimizeVDB"
+        launcher.write_text('#!/bin/sh\nexec "$(dirname "$0")/../Resources/payload/OptimizeVDB" "$@"\n',encoding="utf-8")
+        launcher.chmod(0o755)
+        with (contents/"Info.plist").open("wb") as f:
+            plistlib.dump({"CFBundleExecutable":"OptimizeVDB","CFBundleIdentifier":"io.github.zkamiyama.optimizevdb",
+                "CFBundleName":"OptimizeVDB","CFBundlePackageType":"APPL","CFBundleVersion":VERSION,
+                "CFBundleShortVersionString":VERSION,"NSHighResolutionCapable":True},f)
+        run("codesign","--force","--sign","-",contents.parent)
+        run("pkgbuild","--root",root,"--identifier","io.github.zkamiyama.optimizevdb",
+            "--version",VERSION,"--install-location","/",output)
+    return output
+
+def windows_package(app):
+    output=DIST/f"OptimizeVDB-{VERSION}-win64-setup.exe"
+    makensis=shutil.which("makensis")
+    if not makensis:
+        fallback=Path(sys.prefix)/"Library/bin/makensis.exe"
+        makensis=str(fallback) if fallback.is_file() else None
+    if not makensis:
+        raise RuntimeError("NSIS makensis is not installed")
+    env=os.environ.copy()
+    env["OVDB_STAGE"],env["OVDB_INSTALLER"]=str(app),str(output)
+    run(makensis,ROOT/"packaging/windows.nsi",env=env)
+    return output
+
+def smoke(app):
+    env=clean_runtime_env(app)
+    cli=app/("OptimizeVDB-cli"+SUFFIX)
+    gui=app/("OptimizeVDB"+SUFFIX)
+    native=app/"native"/("optimizevdb-worker"+SUFFIX)
+    run(cli,"--help",env=env)
+    with tempfile.TemporaryDirectory(prefix="ovdb-package-smoke-") as tmp:
+        source=Path(tmp)/"煙.0001.vdb"
+        run(native,"fixture",source,env=env)
+        original=digest(source)
+        run(cli,"optimize",source,env=env)
+        optimized=source.parent/"Optimized"/source.name
+        run(cli,"compare",source,optimized,env=env)
+        run(cli,"devices",env=env)
+        run(cli,"render-compare",source,optimized,"--resolution","96","--samples","2",env=env)
+        if original!=digest(source):
+            raise RuntimeError("Packaged CLI modified source")
+    run(gui,"--smoke-test",env=env)
+
+def smoke_installer(installer):
+    if os.name=="nt":
+        app=Path(os.environ["LOCALAPPDATA"])/"Programs/OptimizeVDB"
+        if app.exists():
+            raise RuntimeError("Refusing installer smoke over an existing installation")
+        run(installer,"/S")
+        try:
+            smoke(app/"payload")
+        finally:
+            uninstaller=app/"Uninstall.exe"
+            if uninstaller.is_file():
+                run(uninstaller,"/S")
+    elif MAC:
+        with tempfile.TemporaryDirectory(prefix="ovdb-pkg-expand-") as tmp:
+            dest=Path(tmp)/"expanded"
+            run("pkgutil","--expand-full",installer,dest)
+            candidates=list(dest.rglob("OptimizeVDB.app/Contents/Resources/payload"))
+            if len(candidates)!=1:
+                raise RuntimeError("Cannot locate expanded macOS payload")
+            smoke(candidates[0])
+    else:
+        with tempfile.TemporaryDirectory(prefix="ovdb-deb-expand-") as tmp:
+            run("dpkg-deb","-x",installer,tmp)
+            smoke(Path(tmp)/"opt/optimizevdb")
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--renderer-dir",type=Path,default=ROOT/"build/renderer-CPU")
+    p.add_argument("--renderer-prefix",type=Path,default=ROOT/"renderer/.pixi/envs/default")
+    p.add_argument("--installer-smoke",action="store_true")
+    a=p.parse_args()
+    app=stage(a.renderer_dir.resolve(),a.renderer_prefix.resolve())
+    smoke(app)
+    installer=windows_package(app) if os.name=="nt" else mac_package(app) if MAC else linux_package(app)
+    if a.installer_smoke:
+        smoke_installer(installer)
+    report={"installer":installer.name,"bytes":installer.stat().st_size,
+            "sha256":digest(installer),"platform":platform.platform(),
+            "staged_smoke":"passed","installer_smoke":"passed" if a.installer_smoke else "not run",
+            "signed":False,"published":False}
+    (DIST/"package-report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+    print(json.dumps(report))
+
+if __name__=="__main__":
+    main()

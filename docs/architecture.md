@@ -12,8 +12,8 @@ Optimize OpenVDB files/sequences for EmberGen → Blender / Unreal Engine, with 
 | Application | Python shared job planning, process execution, validation, reporting |
 | UI | PySide6 Qt Widgets; no Bun, WebView or WebGPU |
 | Preview | Standalone Cycles candidate in a separate native renderer worker |
-| Packaging | PyInstaller onedir plus platform installer: Windows NSIS, macOS pkg, Linux deb (planned) |
-| Environment | Pixi default/native; later optional cuda-build, hip-build, oneapi-build, metal-build, release-native, package |
+| Packaging | PyInstaller onedir plus platform installer: Windows NSIS, macOS pkg, Linux deb (experimental) |
+| Environment | Pixi default/native; separate renderer manifest, optional CUDA toolchain, vendor SDKs when needed, package environment |
 
 The C++ worker is called as a child process, not via a Python FFI. One frame per worker invocation in the initial slice keeps memory use bounded by the largest frame, not the sequence; persistent workers and bounded parallelism will be benchmarked later.
 

@@ -8,3 +8,6 @@
 - Use Pixi for supported dependencies and commit pixi.lock once resolved. Separate GPU SDK environments; never download CUDA/HIP/oneAPI/Metal toolchains for ordinary CPU tests.
 - GitHub Actions: test Linux, Windows, macOS; use focused PRs after bootstrap. Do not claim a build is successful without a green run. Do not merge failing PRs. GPU hardware and host-application compatibility are separate acceptance gates.
 - Record material decisions and unresolved work in issues/docs. Escalate only irreversible/product-policy decisions (license, signing credentials, distribution scope, material quality defaults). Do not store credentials or actual production caches in the repo.
+
+- Development may continue while CI is running or failing; fix failures in follow-up commits. Do not mark a gate passed until its exact implementation has been verified.
+- The public repo must not upload installers or proprietary SDKs before licensing/redistribution is cleared. GPU real-device tests are manual, isolated, dedicated self-hosted workflows. Do not run public PR code on self-hosted GPU machines.

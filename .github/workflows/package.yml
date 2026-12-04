@@ -1,0 +1,40 @@
+name: Development installer smoke
+on:
+  push:
+    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+          cache: false
+      - name: Build pinned Cycles CPU renderer
+        run: pixi run --manifest-path renderer/pixi.toml build
+      - name: Build and smoke-test native installer
+        run: pixi run -e package package --installer-smoke
+      # Public repository: no executable payload upload before licensing review.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-report-${{ matrix.os }}
+          path: |
+            dist/package-report.json
+            dist/OptimizeVDB/notices/*.json
+            dist/OptimizeVDB/notices/*lock
