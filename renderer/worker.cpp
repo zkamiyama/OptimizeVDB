@@ -1,11 +1,14 @@
 // Headless Hydra host. No Cycles headers or direct Cycles C++ linkage.
 #include <pxr/pxr.h>
 #include <pxr/base/gf/camera.h>
+#include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/rect2i.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/tokens.h>
@@ -14,6 +17,8 @@
 #include <pxr/usd/usdShade/material.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 #include <pxr/usd/usdShade/shader.h>
+#include <pxr/usd/usdShade/input.h>
+#include <pxr/usd/usdShade/output.h>
 #include <pxr/usd/usdLux/domeLight.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/hd/renderBuffer.h>
@@ -32,6 +37,8 @@
 #include <chrono>
 #include <thread>
 #include <cstdint>
+#include <vector>
+#include <string>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;

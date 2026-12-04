@@ -106,12 +106,22 @@ def field_source(source):
 #endif
       openvdb::io::File file(filePath);''')
 
+def output_source(source):
+    # Map can fail before allocation; do not unmap or write through null.
+    source = replace_once(source,
+        '        float *const data = static_cast<float *>(renderBuffer->Map());',
+        '        float *const data = static_cast<float *>(renderBuffer->Map());\n        if (!data) {\n          return false;\n        }')
+    return replace_once(source,
+        '          renderBuffer->Map();\n          renderBuffer->WritePixels',
+        '          if (!renderBuffer->Map()) {\n            return false;\n          }\n          renderBuffer->WritePixels')
+
 PATCHES = {
     "src/cmake/Modules/FindUSDPixar.cmake": enable_nanovdb,
     "src/hydra/render_delegate.cpp": delegate,
     "src/hydra/render_buffer.h": buffer_header,
     "src/hydra/render_buffer.cpp": buffer_source,
     "src/hydra/field.cpp": field_source,
+    "src/hydra/output_driver.cpp": output_source,
 }
 
 def apply(checkout: Path):

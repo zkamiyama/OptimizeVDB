@@ -28,3 +28,5 @@ References:
 - https://openusd.org/release/api/class_usd_imaging_g_l_engine.html
 
 Historical direct-adapter crash: run 47283468372, GDB in Background::device_update -> ShaderManager::get_shader_id. Upstream hydra/session.cpp explicitly warns that shader.h must precede background.h or the bool overload may be selected. This is the motivation for replacing internal calls with the upstream delegate. Historical diagnostic changes remain in git history.
+
+The historical Actions workflow name `Standalone Cycles CPU proof` is preserved for existing CI monitors; the implementation is now Hydra-based.

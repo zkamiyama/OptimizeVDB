@@ -46,7 +46,7 @@ jobs:
           BACKEND: ${{ inputs.backend }}
         run: |
           export OPTIMIZEVDB_RENDERER="$PWD/build/renderer-CPU-$BACKEND/optimizevdb-render-worker"
-          if [[ "$BACKEND" == CUDA ]]; then export OPTIMIZEVDB_RENDERER_PREFIX="$PWD/renderer/.pixi/envs/cuda"; fi
+          if [[ "$BACKEND" == CUDA || "$BACKEND" == OPTIX ]]; then export OPTIMIZEVDB_RENDERER_PREFIX="$PWD/renderer/.pixi/envs/cuda"; fi
           if [[ "$RUNNER_OS" == "Windows" ]]; then export OPTIMIZEVDB_RENDERER="$OPTIMIZEVDB_RENDERER.exe"; fi
           pixi run -e desktop python -m scripts.render_smoke --backend "$BACKEND"
       - uses: actions/upload-artifact@v4

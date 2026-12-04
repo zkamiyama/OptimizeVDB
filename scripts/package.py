@@ -109,7 +109,10 @@ def stage_usd_plugins(prefix,destination):
             includes.append(f"{index}/*/resources/")
         for old in root.rglob("plugInfo.json"):
             new=copied/old.relative_to(root)
-            data=json.loads(old.read_text(encoding="utf-8"))
+            # OpenUSD-generated plugInfo.json permits leading # comment lines.
+            raw=old.read_text(encoding="utf-8-sig")
+            data=json.loads("\n".join(line for line in raw.splitlines()
+                                      if not line.lstrip().startswith("#")))
             changed=False
             for plugin in data.get("Plugins",[]):
                 if plugin.get("Type")!="library" or not plugin.get("LibraryPath"):
