@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+from scripts.package_environment import clean_runtime_env
+
 ROOT=Path(__file__).resolve().parents[1]
 DIST=ROOT/"dist"
 SUFFIX=".exe" if os.name=="nt" else ""
@@ -25,26 +27,6 @@ def run(*args,env=None,cwd=ROOT,capture=False):
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f,"sha256").hexdigest()
-
-def clean_runtime_env(directory=None):
-    env=os.environ.copy()
-    for key in ("LD_LIBRARY_PATH","LD_LIBRARY_PATH_ORIG","DYLD_LIBRARY_PATH",
-                "DYLD_FALLBACK_LIBRARY_PATH","PYTHONPATH","PYTHONHOME",
-                "OPTIMIZEVDB_WORKER","OPTIMIZEVDB_RENDERER","OPTIMIZEVDB_RENDERER_PREFIX",
-                "QT_PLUGIN_PATH","QML2_IMPORT_PATH","PXR_PLUGINPATH_NAME","CYCLES_DEVICE",
-                "OPTIMIZEVDB_RENDER_THREADS"):
-        env.pop(key,None)
-    env["PATH"]=os.pathsep.join(p for p in env.get("PATH","").split(os.pathsep)
-                                if ".pixi" not in p.lower() and "conda" not in p.lower())
-    if os.name=="nt":
-        # Test installed workers without fallback to Git, CUDA, other DCCs,
-        # Visual Studio, or third-party DLLs on the runner's PATH.
-        system=Path(env["SystemRoot"])
-        env["PATH"]=os.pathsep.join(map(str,(system/"System32",system)))
-    if directory is not None:
-        env["PATH"]=str(directory)+os.pathsep+env["PATH"]
-    env["QT_QPA_PLATFORM"]="offscreen"
-    return env
 
 def copy_unique(src,dst):
     if dst.exists():
@@ -172,7 +154,7 @@ def stage_worker(executable,prefix,destination,resources=None):
             report=normalize_vc_runtime(destination,prefix)
             (destination/"package-vc-runtime-report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
             print("Packaged renderer VC runtime: "+json.dumps(report),flush=True)
-        system32=Path(os.environ["SystemRoot"])/"System32"
+        system32=Path(os.environ["SYSTEMROOT"])/"System32"
         private,system=resolve_dependencies(destination/executable.name,destination,prefix,system32)
         for name,libpath in sorted(private.items()):
             copy_unique(libpath,destination/libpath.name)

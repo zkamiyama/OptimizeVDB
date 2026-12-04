@@ -2,9 +2,9 @@ name: Standalone Cycles CPU proof
 on:
   push:
     branches: ['**']
-    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
+    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
   pull_request:
-    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
+    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
   workflow_dispatch:
   workflow_call:
 
