@@ -15,7 +15,7 @@ if(NOT TARGET OpenVDB::openvdb)
 endif()
 find_package(nlohmann_json CONFIG REQUIRED)
 
-add_library(optimizevdb_core STATIC native/core.cpp)
+add_library(optimizevdb_core STATIC native/core.cpp native/compare.cpp)
 target_link_libraries(optimizevdb_core PUBLIC OpenVDB::openvdb nlohmann_json::nlohmann_json)
 target_include_directories(optimizevdb_core PUBLIC native)
 add_executable(optimizevdb-worker native/worker.cpp)

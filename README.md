@@ -2,7 +2,7 @@
 
 Cross-platform OpenVDB sequence optimizer for VFX, including EmberGen → Blender / Unreal Engine workflows.
 
-**Development status: initial native/CLI implementation; not a production release.** GUI, Cycles and installers are planned, not yet implemented.
+**Development status: native/CLI and desktop optimizer implementation; not a production release.** Cycles and installers are planned.
 
 Originals are never modified by the application. Output defaults to an Optimized subdirectory alongside the source. Existing outputs are rejected.
 
@@ -13,6 +13,8 @@ Install Pixi from https://pixi.sh/. On Windows run in an x64 MSVC Developer shel
 ```sh
 pixi run -e native build
 pixi run -e native test
+pixi run -e desktop gui
+pixi run -e native benchmark
 pixi run -e native cli inspect smoke.0001.vdb
 pixi run -e native cli optimize ./cache
 pixi run -e native cli optimize ./cache --precision half --compression auto
@@ -25,3 +27,5 @@ Directory inputs scan immediate .vdb files (no recursion). File arguments can be
 - [Architecture](docs/architecture.md)
 - [Roadmap](docs/roadmap.md)
 - [CI](https://github.com/zkamiyama/OptimizeVDB/actions)
+
+The benchmark generates a synthetic smoke cache by default, compares active/inactive/background errors, and records timings and bytes. Pass real VDB inputs to `pixi run -e native benchmark`. Real EmberGen and DCC acceptance are outstanding.

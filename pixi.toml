@@ -33,6 +33,15 @@ build = "python scripts/build_native.py"
 test-native = { cmd = "ctest --test-dir build/native --output-on-failure", depends-on = ["build"] }
 test = { cmd = "python -m pytest -q", depends-on = ["test-native"] }
 cli = "python -m optimizevdb"
+benchmark = { cmd = "python -m scripts.benchmark", depends-on = ["build"] }
+
+[feature.gui.dependencies]
+pyside6 = ">=6.8,<7"
+numpy = ">=1.26,<3"
+
+[feature.gui.tasks]
+gui = "python -m optimizevdb.gui"
 
 [environments]
 native = ["native"]
+desktop = ["native", "gui"]

@@ -11,6 +11,11 @@ int run(int argc, CharT** argv) {
         nlohmann::json result;
         if (argc == 3 && path(argv[1]) == "inspect") {
             result = ovdb::inspect(path(argv[2]));
+        } else if (argc == 4 && path(argv[1]) == "compare") {
+            result = ovdb::compare(path(argv[2]), path(argv[3]));
+        } else if (argc == 3 && path(argv[1]) == "fixture") {
+            ovdb::fixture(path(argv[2]));
+            result = {{"schema", 1}};
         } else if (argc == 6 && path(argv[1]) == "rewrite") {
             result = ovdb::rewrite(path(argv[2]), path(argv[3]),
                                    path(argv[4]).string(), path(argv[5]).string());

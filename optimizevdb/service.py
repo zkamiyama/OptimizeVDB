@@ -8,6 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
+from collections.abc import Callable
+import time
 
 
 @dataclass(frozen=True)
@@ -61,26 +64,56 @@ def worker_path(explicit: Path | None = None) -> Path:
     return path.resolve()
 
 
-def invoke(worker: Path, *args: object) -> dict:
-    process = subprocess.run([str(worker), *(str(a) for a in args)],
-                             capture_output=True, check=False, shell=False)
-    if process.returncode:
-        raise RuntimeError(process.stderr.decode("utf-8", "replace").strip()
-                           or f"Native worker exited {process.returncode}")
-    data = json.loads(process.stdout.decode("utf-8"))
+class Cancelled(RuntimeError):
+    pass
+
+
+def invoke(worker: Path, *args: object, cancel: Event | None = None) -> dict:
+    command = [str(worker), *(str(a) for a in args)]
+    if cancel is None:
+        process = subprocess.run(command, capture_output=True, check=False, shell=False)
+        stdout, stderr, code = process.stdout, process.stderr, process.returncode
+    else:
+        if cancel.is_set():
+            raise Cancelled("Cancelled")
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              shell=False) as process:
+            try:
+                while True:
+                    if cancel.is_set():
+                        raise Cancelled("Cancelled")
+                    try:
+                        stdout, stderr = process.communicate(timeout=0.1)
+                        code = process.returncode
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            except BaseException:
+                process.kill()
+                process.communicate()
+                raise
+    if code:
+        raise RuntimeError(stderr.decode("utf-8", "replace").strip()
+                           or f"Native worker exited {code}")
+    data = json.loads(stdout.decode("utf-8"))
     if data.get("schema") != 1:
         raise RuntimeError("Unsupported worker protocol")
     return data
 
 
 def optimize(job: Job, worker: Path, precision: str = "preserve",
-             compression: str = "auto") -> dict:
+             compression: str = "auto", cancel: Event | None = None) -> dict:
     if job.target.resolve() == job.source.resolve() or job.target.exists() or job.target.is_symlink():
         raise FileExistsError(f"Destination collision: {job.target}")
     job.target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".optimizevdb-", dir=job.target.parent) as temp:
         staged = Path(temp) / "output.vdb"
-        result = invoke(worker, "rewrite", job.source, staged, precision, compression)
+        started = time.perf_counter()
+        kwargs = {} if cancel is None else {"cancel": cancel}
+        result = invoke(worker, "rewrite", job.source, staged, precision, compression, **kwargs)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("Cancelled")
+        result["elapsed_seconds"] = time.perf_counter() - started
         if not staged.is_file() or staged.stat().st_size != result.get("output_bytes"):
             raise RuntimeError("Worker did not produce a complete output")
         # Publish without replacing an existing path, even if another job races us.
@@ -90,3 +123,17 @@ def optimize(job: Job, worker: Path, precision: str = "preserve",
             os.link(staged, job.target)
         result.update(source=str(job.source), target=str(job.target))
         return result
+
+
+def run_jobs(jobs: list[Job], worker: Path, precision: str, compression: str,
+             cancel: Event | None = None,
+             progress: Callable[[int, int, dict], None] | None = None) -> list[dict]:
+    results = []
+    for index, job in enumerate(jobs):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("Cancelled")
+        result = optimize(job, worker, precision, compression, cancel)
+        results.append(result)
+        if progress is not None:
+            progress(index + 1, len(jobs), result)
+    return results
