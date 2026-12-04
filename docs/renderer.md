@@ -29,3 +29,12 @@ The Windows, Linux and macOS renderer builds progressed beyond the previous shad
 ### Confirmed native crash (aa681414)
 
 The three OS builds pass, but the renderer crashes after session.start, while waiting for the rendering thread. Linux and macOS report SIGSEGV; Windows reports 0xC0000005. Session creation, VDB attachment, shader construction, camera settings and session reset return successfully. This rules out the earlier compilation failures and establishes a native invalid memory access; the OCIO info message alone does not diagnose it. Linux CI previously reported "GDB unavailable". Install GDB explicitly on the hosted Linux runner, enable lightweight C++ debug symbols, and emit Cycles Progress status transitions. A failing render is replayed under GDB without changing the original test assertions. The runtime root cause remains unconfirmed until the native stack is obtained. No acceptance gate is waived.
+
+### Background shader crash repair (b6a49420)
+
+Linux GDB reported SIGSEGV in ShaderManager::get_shader_id (shader.cpp:511) called by Background::device_update (background.cpp:68), after shader compilation. Windows and macOS stopped at the same Updating Background progress stage. The stack identifies the invalid shader access but does not by itself establish why its pointer became invalid.
+
+Change the adapter to use the scene-owned implicit default world shader, as in upstream cycles_xml.cpp's xml_read_background. Remove the redundant explicit Background::shader assignment and BackgroundLight geometry for the uniform environment: upstream LightManager::test_enabled_lights disables its MIS for a spatially constant world. Verify the effective world shader belongs to this scene, has a graph and a live reference before starting the render. Keep the actual VDB, shader, sample-subset and lossless comparison gates. Add a real zero-density render control to prove that the world is uniform and the VDB causes a measurable radiance change. Do not claim the crash is resolved until the new CPU matrix passes.
+
+Evidence: https://github.com/zkamiyama/OptimizeVDB/actions/runs/47283468372/job/144874397747
+Upstream: https://github.com/blender/cycles/blob/6ea3d9bcd81a24e880f3b0cb71863cc8077c3288/src/app/cycles_xml.cpp and https://github.com/blender/cycles/blob/6ea3d9bcd81a24e880f3b0cb71863cc8077c3288/src/scene/light.cpp.

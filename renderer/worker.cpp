@@ -187,21 +187,22 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     auto* object=scene->create_node<Object>();
     object->set_geometry(volume); object->set_tfm(transform_identity());
     stage("background.shader_graph");
+    // Follow cycles_xml.cpp: configure the scene-owned default shader rather
+    // than adding a second explicit reference to it in Background::shader.
+    // A uniform world needs no BackgroundLight object (Cycles disables MIS
+    // for spatially constant backgrounds).
+    auto* world=scene->default_background;
+    if(!world || scene->background->get_shader(scene)!=world)
+        throw std::runtime_error("Invalid initial Cycles default background");
     auto bg=make_unique<ShaderGraph>();
     auto* bg_node=bg->create_node<BackgroundNode>();
     bg_node->set_color(make_float3(0.25f,0.25f,0.25f));
     bg_node->set_strength(1.f);
     bg->connect(bg_node->output("Background"),bg->output()->input("Surface"));
-    scene->default_background->set_graph(std::move(bg));
-    scene->default_background->tag_update(scene);
-    scene->background->set_shader(scene->default_background);
+    world->set_graph(std::move(bg));
+    world->tag_update(scene);
     scene->background->set_transparent(false);
-    stage("background.light");
-    auto* light=scene->create_node<BackgroundLight>();
-    array<Node*> ls(1); ls[0]=scene->default_background; light->set_used_shaders(ls);
-    light->set_strength(make_float3(1.f,1.f,1.f));
-    auto* light_obj=scene->create_node<Object>();
-    light_obj->set_geometry(light); light_obj->set_tfm(transform_identity());
+    scene->background->tag_update(scene);
     stage("camera.settings");
     auto m=r.at("camera").get<std::vector<float>>();
     if(m.size()!=12 || !std::all_of(m.begin(),m.end(),[](float x){return std::isfinite(x);}))
@@ -222,6 +223,15 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     session->set_output_driver(std::move(driver));
     BufferParams buffer;
     buffer.width=buffer.full_width=width; buffer.height=buffer.full_height=height;
+    // Validate ownership, not only a non-null pointer. Do not dereference a
+    // shader until we know it belongs to the current scene.
+    auto* effective_world=scene->background->get_shader(scene);
+    bool world_owned=false;
+    for(const auto* candidate:scene->shaders)
+        if(candidate==effective_world) world_owned=true;
+    if(!effective_world || !world_owned || effective_world!=world ||
+       !effective_world->graph || effective_world->reference_count()==0)
+        throw std::runtime_error("Invalid world shader ownership before render");
     stage("session.reset");
     session->reset(params,buffer);
     stage("session.start");

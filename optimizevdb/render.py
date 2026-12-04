@@ -95,7 +95,8 @@ def crash_backtrace(command, env):
             result = subprocess.run([debugger, "--batch", "-nx", "-ex", "set pagination off",
                                      "-ex", "set debuginfod enabled off",
                                      "-ex", "set print thread-events off",
-                                     "-ex", "run", "-ex", "bt 40", "--args", *replay],
+                                     "-ex", "run", "-ex", "bt 40", "-ex", "info registers",
+                                     "-ex", "x/8i $pc", "--args", *replay],
                                     capture_output=True, env=env, timeout=90, check=False)
             return "\nGDB replay:\n" + (result.stdout + result.stderr).decode("utf-8","replace")[-18000:]
         except (OSError, subprocess.TimeoutExpired) as error:

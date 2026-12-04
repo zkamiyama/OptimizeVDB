@@ -6,7 +6,7 @@ from threading import Event
 import tempfile
 import numpy as np
 from optimizevdb.service import worker_path, invoke, optimize, plan
-from optimizevdb.render import renderer_path, request, render_pair, RenderOptions
+from optimizevdb.render import renderer_path, request, render_pair, RenderOptions, camera_from_bounds, render_chunk
 
 def main():
     p=argparse.ArgumentParser()
@@ -34,7 +34,25 @@ def main():
         max_error=float(np.max(np.abs(a-b)))
         # Same seed, same lossless data. Some GPU implementations have tiny variation.
         assert max_error<0.005, f"Lossless A/B rendering differs: {max_error}"
+        # Render a real zero-density control with the identical camera and
+        # environment. A uniform background alone must be uniform; the
+        # actual density grid must measurably change radiance.
+        opts=RenderOptions(width=96,height=96,samples=4)
+        box=request(renderer,"bounds",source,opts.density_grid)
+        box_b=request(renderer,"bounds",job.target,opts.density_grid)
+        camera=camera_from_bounds([box,box_b],opts)
+        settings=dict(width=96,height=96,samples=4,offset=0,length=4,
+                      density=0.0,blackbody=0.0,density_grid=opts.density_grid,
+                      temperature_grid=opts.temperature_grid,camera=camera,
+                      seed=opts.seed,device=devices[0]["id"],threads=1)
+        empty=render_chunk(renderer,source,Path(tmp)/"world.rgba",
+                           Path(tmp)/"world.json",settings,Event())
+        world_spread=float(np.max(np.ptp(empty[...,:3],axis=(0,1))))
+        assert world_spread<0.005, f"Uniform world is not uniform: {world_spread}"
+        volume_signal=float(np.max(np.abs(a[...,:3]-empty[...,:3])))
+        assert volume_signal>0.01, f"VDB does not affect radiance: {volume_signal}"
         args.report.write_text(json.dumps({"device":devices[0],"samples":n,
+            "world_spread":world_spread,"volume_signal":volume_signal,
             "checkpoints":[x[0] for x in frames],"lossless_max_abs":max_error,
             "compiled":catalog["compiled"]},indent=2),encoding="utf-8")
 
