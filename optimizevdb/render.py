@@ -7,6 +7,8 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import shutil
+import signal
 import sys
 import tempfile
 from threading import Event
@@ -64,12 +66,47 @@ def renderer_environment(worker):
     return env
 
 
+def failure_message(returncode, stdout, stderr):
+    detail = f"Renderer exited {returncode}"
+    if os.name != "nt" and returncode < 0:
+        try:
+            detail += f" ({signal.Signals(-returncode).name})"
+        except ValueError:
+            pass
+    elif os.name == "nt":
+        detail += f" (0x{returncode & 0xffffffff:08X})"
+    # OCIO informational messages must not hide the exit status or stdout.
+    return (detail + "\nSTDERR:\n" + stderr.decode("utf-8","replace")[-12000:]
+            + "\nSTDOUT:\n" + stdout.decode("utf-8","replace")[-12000:])
+
+
+def crash_backtrace(command, env):
+    """Optional CI-only replay of a failed synthetic render under gdb."""
+    if not (sys.platform.startswith("linux") and env.get("OPTIMIZEVDB_CI_BACKTRACE") == "1"
+            and len(command) == 5 and command[1] == "render"):
+        return ""
+    debugger = shutil.which("gdb")
+    if not debugger:
+        return "\nGDB unavailable"
+    with tempfile.TemporaryDirectory(prefix="ovdb-gdb-") as directory:
+        replay = list(command)
+        replay[3] = str(Path(directory) / "diagnostic.rgba")
+        try:
+            result = subprocess.run([debugger, "--batch", "-nx", "-ex", "set pagination off",
+                                     "-ex", "run", "-ex", "bt 32", "--args", *replay],
+                                    capture_output=True, env=env, timeout=90, check=False)
+            return "\nGDB replay:\n" + (result.stdout + result.stderr).decode("utf-8","replace")[-18000:]
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"\nGDB replay failed: {error}"
+
+
 def request(worker, *args, cancel: Event | None = None):
     if cancel is not None and cancel.is_set():
         raise Cancelled("Preview cancelled")
-    with subprocess.Popen([str(worker), *(str(a) for a in args)],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False,
-                          env=renderer_environment(worker)) as p:
+    command = [str(worker), *(str(a) for a in args)]
+    env = renderer_environment(worker)
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          shell=False, env=env) as p:
         try:
             while True:
                 if cancel is not None and cancel.is_set():
@@ -84,8 +121,10 @@ def request(worker, *args, cancel: Event | None = None):
             p.communicate()
             raise
         if p.returncode:
-            raise RuntimeError(stderr.decode("utf-8","replace")[-4000:] or
-                               stdout.decode("utf-8","replace")[-4000:] or f"Renderer exited {p.returncode}")
+            message = failure_message(p.returncode, stdout, stderr)
+            if p.returncode < 0 and (cancel is None or not cancel.is_set()):
+                message += crash_backtrace(command, env)
+            raise RuntimeError(message)
     lines = [line.removeprefix("OVDB_RESULT ") for line in stdout.decode("utf-8","replace").splitlines()
              if line.startswith("OVDB_RESULT ")]
     if len(lines)!=1:

@@ -23,3 +23,11 @@ def test_linear_difference():
     b=np.array([[[.25,.2,1.5,1.]]],np.float32)
     assert np.allclose(difference(a,b,2),[[[.5,.2,1.]]])
     assert display_rgb(a).dtype==np.uint8
+
+
+def test_failure_reports_exit_status_and_both_streams():
+    from optimizevdb.render import failure_message
+    message = failure_message(-11, b"native trace", b"[OpenColorIO Info]: Color management disabled.")
+    assert "-11" in message
+    assert "native trace" in message
+    assert "Color management disabled" in message

@@ -31,6 +31,9 @@ jobs:
       - name: Build optimizer in packaging environment
         run: pixi run -e package build
       - name: Verify real CPU render using the built native optimizer
+        env:
+          OPTIMIZEVDB_TRACE_RENDER: "1"
+          OPTIMIZEVDB_CI_BACKTRACE: "1"
         run: pixi run -e package python -m scripts.render_smoke
       - name: Build and smoke-test native installer (reuse compiled workers)
         run: pixi run -e package python -m scripts.package --installer-smoke

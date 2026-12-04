@@ -11,3 +11,5 @@
 
 - Development may continue while CI is running or failing; fix failures in follow-up commits. Do not mark a gate passed until its exact implementation has been verified.
 - The public repo must not upload installers or proprietary SDKs before licensing/redistribution is cleared. GPU real-device tests are manual, isolated, dedicated self-hosted workflows. Do not run public PR code on self-hosted GPU machines.
+
+- A failing required test is a release blocker, not a waiver. Continue coding in parallel if requested, but track every current failure, identify the root cause, preserve meaningful assertions, and require green runs on the exact candidate revision. Never use continue-on-error, skip, weaker tolerances, or dummy render output to mask a failure. Diagnostic-only changes must be described as such until the actual fault is fixed.

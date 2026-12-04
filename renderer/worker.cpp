@@ -30,12 +30,18 @@
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include "util/system.h"
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 using namespace ccl;
 
 namespace {
+bool tracing() { return std::getenv("OPTIMIZEVDB_TRACE_RENDER") != nullptr; }
+void stage(const char* name) {
+    if (tracing()) std::cerr << "OVDB_STAGE " << name << std::endl;
+}
 void reply(json value) {
     value["schema"] = 1;
     std::cout << "OVDB_RESULT " << value.dump(-1,' ',false,json::error_handler_t::replace) << std::endl;
@@ -108,6 +114,7 @@ public:
     explicit FloatOutput(const fs::path& path):path_(path){}
     bool written=false;
     void write_render_tile(const Tile& tile) override {
+        stage("output.tile");
         if(tile.size!=tile.full_size || tile.offset.x!=0 || tile.offset.y!=0) return;
         vector<float> pixels(size_t(tile.size.x)*tile.size.y*4);
         if(!tile.get_pass_pixels("combined",4,pixels.data())) return;
@@ -136,15 +143,21 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     params.use_sample_subset=true; params.sample_subset_offset=offset;
     params.sample_subset_length=length; params.threads=r.value("threads",0);
     SceneParams scene_params; scene_params.background=true;
+    stage("session.create");
     auto session=make_unique<Session>(params,scene_params);
+    stage("session.created");
+    if(session->progress.get_error()) throw std::runtime_error(session->progress.get_error_message());
     auto* scene=session->scene.get();
+    stage("volume.create");
     auto* volume=scene->create_node<Volume>();
     volume->name="VDB";
+    stage("volume.attach_density");
     attach_grid(scene,volume,ATTR_STD_VOLUME_DENSITY,
                 read_grid(source,r.value("density_grid",std::string("density"))),"density");
     float blackbody=r.value("blackbody",0.f);
     if(blackbody>0) attach_grid(scene,volume,ATTR_STD_VOLUME_TEMPERATURE,
                 read_grid(source,r.value("temperature_grid",std::string("temperature"))),"temperature");
+    stage("volume.shader_graph");
     auto graph=make_unique<ShaderGraph>();
     auto* node=graph->create_node<PrincipledVolumeNode>();
     node->set_density_attribute(ustring("density"));
@@ -158,8 +171,10 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     shader->name="Volume shader";
     shader->set_graph(std::move(graph)); shader->tag_update(scene);
     array<Node*> shaders(1); shaders[0]=shader; volume->set_used_shaders(shaders);
+    stage("volume.object");
     auto* object=scene->create_node<Object>();
     object->set_geometry(volume); object->set_tfm(transform_identity());
+    stage("background.shader_graph");
     auto bg=make_unique<ShaderGraph>();
     auto* bg_node=bg->create_node<BackgroundNode>();
     bg_node->set_color(make_float3(0.25f,0.25f,0.25f));
@@ -169,11 +184,13 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     scene->default_background->tag_update(scene);
     scene->background->set_shader(scene->default_background);
     scene->background->set_transparent(false);
+    stage("background.light");
     auto* light=scene->create_node<BackgroundLight>();
     array<Node*> ls(1); ls[0]=scene->default_background; light->set_used_shaders(ls);
     light->set_strength(make_float3(1.f,1.f,1.f));
     auto* light_obj=scene->create_node<Object>();
     light_obj->set_geometry(light); light_obj->set_tfm(transform_identity());
+    stage("camera.settings");
     auto m=r.at("camera").get<std::vector<float>>();
     if(m.size()!=12 || !std::all_of(m.begin(),m.end(),[](float x){return std::isfinite(x);}))
         throw std::runtime_error("Invalid camera transform");
@@ -193,7 +210,13 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     session->set_output_driver(std::move(driver));
     BufferParams buffer;
     buffer.width=buffer.full_width=width; buffer.height=buffer.full_height=height;
-    session->reset(params,buffer); session->start(); session->wait();
+    stage("session.reset");
+    session->reset(params,buffer);
+    stage("session.start");
+    session->start();
+    stage("session.wait");
+    session->wait();
+    stage("session.completed");
     if(session->progress.get_error()) throw std::runtime_error(session->progress.get_error_message());
     if(session->device->have_error()) throw std::runtime_error(session->device->error_message());
     if(session->progress.get_cancel() || !observer->written)
@@ -202,10 +225,14 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
         throw std::runtime_error("Incomplete render buffer");
     reply({{"samples",length},{"offset",offset},{"width",width},{"height",height},
            {"device",params.device.id}});
+    stage("session.destroy");
+    session.reset();
+    stage("session.destroyed");
 }
 template<typename Char> int run(int argc,Char** argv) {
     try {
-        log_init(nullptr); path_init(); openvdb::initialize();
+        log_init(nullptr); path_init(); system_max_open_files_ensure(); openvdb::initialize();
+        if(tracing()) log_level_set(LOG_LEVEL_INFO);
         if(argc==2 && fs::path(argv[1])=="devices") reply(devices());
         else if(argc==4 && fs::path(argv[1])=="bounds")
             reply(bounds(fs::path(argv[2]),fs::path(argv[3]).string()));

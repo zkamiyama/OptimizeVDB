@@ -32,6 +32,9 @@ jobs:
       - run: pixi run --manifest-path renderer/pixi.toml build
       - run: pixi run -e desktop build
       - name: Smoke render
+        env:
+          OPTIMIZEVDB_TRACE_RENDER: "1"
+          OPTIMIZEVDB_CI_BACKTRACE: "1"
         shell: bash
         run: |
           export OPTIMIZEVDB_RENDERER="$PWD/build/renderer-CPU/optimizevdb-render-worker"
