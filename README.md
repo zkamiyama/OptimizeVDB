@@ -2,7 +2,7 @@
 
 Cross-platform OpenVDB sequence optimizer for VFX, including EmberGen → Blender / Unreal Engine workflows.
 
-**Development status: native/CLI and desktop optimizer implementation; not a production release.** Cycles and installers are planned.
+**Development status: native/CLI and desktop optimizer implementation; not a production release.** Standalone Cycles preview is experimental; installers are planned.
 
 Originals are never modified by the application. Output defaults to an Optimized subdirectory alongside the source. Existing outputs are rejected.
 
@@ -29,3 +29,12 @@ Directory inputs scan immediate .vdb files (no recursion). File arguments can be
 - [CI](https://github.com/zkamiyama/OptimizeVDB/actions)
 
 The benchmark generates a synthetic smoke cache by default, compares active/inactive/background errors, and records timings and bytes. Pass real VDB inputs to `pixi run -e native benchmark`. Real EmberGen and DCC acceptance are outstanding.
+
+## Compare preview (experimental)
+
+```sh
+pixi run --manifest-path renderer/pixi.toml build
+pixi run -e desktop gui
+```
+
+The Compare / Render tab supports source and optimized frame selection, orbit/zoom, device discovery, matched progressive sample checkpoints, split, wipe and linear RGB difference. The default is concurrent A/B rendering. Turn off concurrency if memory is limited. The current implementation rebuilds Cycles sessions per sample chunk; persistent sessions are a performance follow-up. See [renderer](docs/renderer.md). Real GPU support is not verified merely by device detection.

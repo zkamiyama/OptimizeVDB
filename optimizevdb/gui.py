@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from .service import plan, run_jobs, worker_path, Cancelled
+from .compare_gui import ComparePage
 
 
 class JobRunner(QObject):
@@ -100,6 +101,8 @@ class Window(QMainWindow):
         self.log.setMaximumBlockCount(2000)
         self.log.setMaximumHeight(140)
         layout.addWidget(self.log)
+        self.compare = ComparePage()
+        self.tabs.addTab(self.compare, "Compare / Render")
         self.controls = [self.add_files, self.add_folder, self.clear, self.precision,
                          self.compression, self.output, self.browse, self.start]
 

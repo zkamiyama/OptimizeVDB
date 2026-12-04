@@ -12,6 +12,9 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     inspect = sub.add_parser("inspect", help="read grid statistics")
     inspect.add_argument("input", type=Path)
+    compare = sub.add_parser("compare", help="measure per-grid numerical differences")
+    compare.add_argument("source", type=Path)
+    compare.add_argument("optimized", type=Path)
     opt = sub.add_parser("optimize", help="optimize a VDB file or directory (nonrecursive)")
     opt.add_argument("inputs", type=Path, nargs="+")
     opt.add_argument("--output-dir", type=Path)
@@ -22,6 +25,8 @@ def main(argv=None) -> int:
         worker = worker_path(args.worker)
         if args.command == "inspect":
             print(json.dumps(invoke(worker, "inspect", args.input), ensure_ascii=True))
+        elif args.command == "compare":
+            print(json.dumps(invoke(worker, "compare", args.source, args.optimized), ensure_ascii=True))
         else:
             for job in plan(args.inputs, args.output_dir):
                 print(json.dumps(optimize(job, worker, args.precision, args.compression),

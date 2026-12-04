@@ -41,11 +41,34 @@ def renderer_path():
         raise FileNotFoundError(f"Renderer unavailable: {path}. Build renderer/pixi.toml or set OPTIMIZEVDB_RENDERER.")
     return path.resolve()
 
+def renderer_environment(worker):
+    env=os.environ.copy()
+    # Each renderer can have a separate dependency prefix (CUDA/HIP/oneAPI builds).
+    # Installed packages carry their own runtime files.
+    prefix=os.environ.get("OPTIMIZEVDB_RENDERER_PREFIX")
+    if not prefix and not getattr(sys,"frozen",False):
+        candidate=Path(__file__).resolve().parents[1]/"renderer"/".pixi"/"envs"/"default"
+        if candidate.is_dir():
+            prefix=str(candidate)
+    paths=[str(Path(worker).parent)]
+    if prefix:
+        paths.append(str(Path(prefix)/("Library/bin" if os.name=="nt" else "lib")))
+    if os.name=="nt":
+        env["PATH"]=os.pathsep.join(paths+[env.get("PATH","")])
+    elif sys.platform=="darwin":
+        # Conda install names should be relocatable; this aids developer builds.
+        env["DYLD_FALLBACK_LIBRARY_PATH"]=os.pathsep.join(paths+[env.get("DYLD_FALLBACK_LIBRARY_PATH","")])
+    else:
+        env["LD_LIBRARY_PATH"]=os.pathsep.join(paths+[env.get("LD_LIBRARY_PATH","")])
+    return env
+
+
 def request(worker, *args, cancel: Event | None = None):
     if cancel is not None and cancel.is_set():
         raise Cancelled("Preview cancelled")
     with subprocess.Popen([str(worker), *(str(a) for a in args)],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False) as p:
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False,
+                          env=renderer_environment(worker)) as p:
         try:
             while True:
                 if cancel is not None and cancel.is_set():

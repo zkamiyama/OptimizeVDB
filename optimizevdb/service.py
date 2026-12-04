@@ -12,6 +12,11 @@ from threading import Event
 from collections.abc import Callable
 import time
 
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
 
 @dataclass(frozen=True)
 class Job:
@@ -70,34 +75,44 @@ class Cancelled(RuntimeError):
 
 def invoke(worker: Path, *args: object, cancel: Event | None = None) -> dict:
     command = [str(worker), *(str(a) for a in args)]
-    if cancel is None:
-        process = subprocess.run(command, capture_output=True, check=False, shell=False)
-        stdout, stderr, code = process.stdout, process.stderr, process.returncode
-    else:
-        if cancel.is_set():
-            raise Cancelled("Cancelled")
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              shell=False) as process:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("Cancelled")
+    peak = None
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          shell=False) as process:
+        monitor = None
+        if psutil is not None:
             try:
-                while True:
-                    if cancel.is_set():
-                        raise Cancelled("Cancelled")
+                monitor = psutil.Process(process.pid)
+            except psutil.Error:
+                pass
+        try:
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled("Cancelled")
+                if monitor is not None:
                     try:
-                        stdout, stderr = process.communicate(timeout=0.1)
-                        code = process.returncode
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
-            except BaseException:
-                process.kill()
-                process.communicate()
-                raise
+                        rss = monitor.memory_info().rss
+                        peak = max(peak or 0, rss)
+                    except psutil.Error:
+                        pass
+                try:
+                    stdout, stderr = process.communicate(timeout=0.05)
+                    code = process.returncode
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            process.kill()
+            process.communicate()
+            raise
     if code:
         raise RuntimeError(stderr.decode("utf-8", "replace").strip()
                            or f"Native worker exited {code}")
     data = json.loads(stdout.decode("utf-8"))
     if data.get("schema") != 1:
         raise RuntimeError("Unsupported worker protocol")
+    data["worker_peak_rss_sampled_bytes"] = peak
     return data
 
 

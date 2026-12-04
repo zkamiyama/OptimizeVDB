@@ -23,11 +23,11 @@ Initial implementation: OpenVDB-native compression and optional half serializati
 
 Stage into a temporary directory on the destination filesystem and publish only after the worker completes. Existing output is an error; partial completed sequences can be resumed by selecting remaining frames. No in-place optimization. UTF-8/Unicode paths use native filesystem streams; seekable OpenVDB archive writes retain grid offsets. The OpenVDB 13.0 API is the initial dependency baseline; format compatibility with DCC targets must be tested.
 
-## Renderer (not implemented yet)
+## Renderer (experimental implementation)
 
 Build standalone Cycles, not Blender runtime. Enumerate compiled, detected and usable device capabilities separately. Auto mode and manual device/backend setting: CPU, CUDA, OptiX, HIP, oneAPI, Metal as supported by platform and actual build. Never silently fall back from a manual selection.
 
-Compare source/optimized frame A/B with synchronized camera, transforms, light, shader, exposure and seed. Default progressive interleaved updates, equal sample-count pairs for difference. Support separate views, wipe slider and linear FP32 difference; changing the slider does not retrace. Interactive navigation cancels obsolete generations. Do not require a GPU to optimize files. Investigate RAM/VRAM budget, out-of-core limitations and real-device testing before claiming support.
+Compare source/optimized frame A/B with synchronized camera, transforms, light, shader, exposure and seed. The initial implementation uses disjoint Cycles sample subsets with concurrent A/B renders and weighted accumulation; paired checkpoints have equal sample counts. Persistent sessions are still a performance target. The Compare tab implements split, wipe and linear FP32 RGB difference; changing display sliders does not retrace. Interactive navigation cancels obsolete generations. Do not require a GPU to optimize files. Investigate RAM/VRAM budget, out-of-core limitations and real-device testing before claiming support.
 
 ## References for implementation
 
