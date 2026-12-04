@@ -37,7 +37,7 @@ pixi run --manifest-path renderer/pixi.toml build
 pixi run -e desktop gui
 ```
 
-The Compare / Render tab supports source and optimized frame selection, orbit/zoom, backend discovery, independent progressive A/B framebuffers, split, wipe and linear RGB difference. The default is concurrent A/B rendering. Turn off concurrency if memory is limited. Each render generation uses two independent persistent hdCycles sessions rather than creating a session per sample chunk. Standard NanoVDB precision is retained; the FP32 framebuffer and the independent numeric VDB compare command are distinct. See [renderer](docs/renderer.md). Real GPU support is not verified merely by device detection.
+The Compare / Render tab supports source and optimized frame selection, orbit/zoom, backend discovery, independent progressive A/B framebuffers, split, wipe and linear RGB difference. The default is concurrent A/B rendering. Turn off concurrency if memory is limited. The default concurrent A/B preview retains two independent hdCycles sessions across camera, material and volume edits using USD Scene Index updates. Stop releases resources; serial low-memory mode uses one-shot renders. Standard NanoVDB precision is retained; the FP32 framebuffer and the independent numeric VDB compare command are distinct. See [renderer](docs/renderer.md). Real GPU support is not verified merely by device detection.
 
 ## Development installers
 

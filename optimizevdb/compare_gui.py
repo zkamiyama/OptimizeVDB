@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 from .render import renderer_path, request, render_pair, RenderOptions, display_rgb, difference
 from .service import Cancelled
+from .live import LatestView, View, live_pair
 
 
 def qimage(rgb):
@@ -109,13 +110,16 @@ class Canvas(QWidget):
 
 class PreviewRunner(QObject):
     frames=Signal(int,int,object,object)
+    live_frames=Signal(int,int,int,object,object)
     devices=Signal(object)
     selected=Signal(object)
     finished=Signal(str)
 
-    def __init__(self,operation,pair,options,device,cancel):
+    def __init__(self,operation,pair,options,device,cancel,generation=1):
         super().__init__()
         self.operation,self.pair,self.options,self.device,self.cancel=operation,pair,options,device,cancel
+        self.generation=generation
+        self.views=LatestView(View(generation,pair,options)) if operation=="render" and options.parallel else None
 
     @Slot()
     def run(self):
@@ -123,7 +127,9 @@ class PreviewRunner(QObject):
             worker=renderer_path()
             catalog=request(worker,"devices",cancel=self.cancel)
             self.devices.emit(catalog)
-            if self.operation=="render":
+            if self.views is not None:
+                live_pair(worker,self.views,self.device,self.cancel,self.live_frames.emit,self.selected.emit,catalog)
+            elif self.operation=="render":
                 render_pair(worker,*self.pair,self.options,self.device,self.cancel,
                             self.frames.emit,self.selected.emit)
                 self.finished.emit("Preview complete")
@@ -139,6 +145,7 @@ class ComparePage(QWidget):
     def __init__(self):
         super().__init__()
         self.thread=None
+        self.view_generation=0
         self.pending=False
         self.cancel=Event()
         self.pairs=[]
@@ -200,7 +207,7 @@ class ComparePage(QWidget):
             control.editingFinished.connect(self.invalidate)
         self.resolution.currentIndexChanged.connect(self.invalidate)
         self.parallel.toggled.connect(self.invalidate)
-        self.timer=QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(250)
+        self.timer=QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(60)
         self.timer.timeout.connect(self.restart)
         display=QHBoxLayout()
         self.mode=QComboBox()
@@ -222,7 +229,7 @@ class ComparePage(QWidget):
         self.gain.valueChanged.connect(self.display)
         row=QHBoxLayout()
         self.render=QPushButton("Render / restart")
-        self.stop=QPushButton("Cancel")
+        self.stop=QPushButton("Stop / release memory")
         self.stop.setEnabled(False)
         self.progress=QProgressBar()
         self.status=QLabel("Ready")
@@ -284,19 +291,33 @@ class ComparePage(QWidget):
         self.invalidate()
 
     def invalidate(self,*args):
-        self.frames=None
-        self.canvas.set_frames(None,None,None)
-        self.status.setText("View/settings changed")
-        if self.thread is not None:
-            self.cancel.set()
-        if self.auto.isChecked() and self.pair():
+        self.view_generation+=1
+        self.status.setText("View/settings changed (previous image is stale)")
+        self.progress.setValue(0)
+        if self.auto.isChecked() and self.pair() and not self.timer.isActive():
+            # Throttle rather than debounce: updates continue during orbit drag.
             self.timer.start()
 
     @Slot()
     def restart(self):
         self.timer.stop()
+        pair=self.pair()
+        if pair is None:
+            self.status.setText("Select two readable VDB files")
+            return
+        self.view_generation+=1
         if self.thread is not None:
-            self.pending=True; self.cancel.set(); return
+            runner=self.runner
+            if (runner.views is not None and not self.cancel.is_set() and
+                    self.parallel.isChecked() and runner.device==self.preferred):
+                runner.views.submit(View(self.view_generation,pair,self.options()))
+                self.progress.setValue(0)
+                self.status.setText("Updating existing Hydra scene…")
+                return
+            # Backend changes or explicit serial mode are lifecycle changes.
+            self.pending=True
+            self.cancel.set()
+            return
         self.launch("render")
 
     def launch(self,operation):
@@ -312,11 +333,12 @@ class ComparePage(QWidget):
             self.frames=None; self.canvas.set_frames(None,None,None)
             self.progress.setRange(0,100); self.progress.setValue(0)
         self.thread=QThread(self)
-        self.runner=PreviewRunner(operation,pair,self.options(),self.preferred,token)
+        self.runner=PreviewRunner(operation,pair,self.options(),self.preferred,token,self.view_generation)
         self.runner.moveToThread(self.thread)
         self.thread.started.connect(self.runner.run)
         # Bound QObject slots execute in the GUI thread; avoid cross-thread lambdas.
         self.runner.frames.connect(self.on_frames)
+        self.runner.live_frames.connect(self.on_live_frames)
         self.runner.devices.connect(self.on_devices)
         self.runner.selected.connect(self.on_selected)
         self.runner.finished.connect(self.on_finished)
@@ -352,9 +374,16 @@ class ComparePage(QWidget):
         if not self.cancel.is_set():
             self.status.setText(f'Rendering with hdCycles · {device["backend"]}')
 
+    @Slot(int,int,int,object,object)
+    def on_live_frames(self,generation,count,total,a,b):
+        if generation==self.view_generation:
+            self.on_frames(count,total,a,b)
+
     @Slot(int,int,object,object)
     def on_frames(self,count,total,a,b):
         if self.cancel.is_set():
+            return
+        if self.runner is not None and self.runner.views is None and self.runner.operation=="render" and self.runner.generation!=self.view_generation:
             return
         self.frames=(a,b)
         self.progress.setValue(count)

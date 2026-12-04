@@ -59,6 +59,8 @@ def renderer_environment(worker):
     # Do not load a user DCC\x27s incompatible USD plugins.
     env.pop("PXR_PLUGINPATH_NAME",None)
     env["CYCLES_DEVICE"]="CPU"
+    env["USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX"]="1"
+    env["USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX_OBSERVER_RENDERER"]="1"
     if prefix:
         paths.append(str(Path(prefix)/("Library/bin" if os.name=="nt" else "lib")))
         if os.name=="nt": paths.append(str(Path(prefix)))

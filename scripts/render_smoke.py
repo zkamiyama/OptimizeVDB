@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from threading import Event
 import tempfile
+from dataclasses import replace
+from optimizevdb.live import LiveWorker, wait_for_frame
 import numpy as np
 from optimizevdb.service import worker_path, invoke, optimize, plan
 from optimizevdb.render import renderer_path, request, render_pair, RenderOptions, camera_from_bounds, render_single
@@ -51,8 +53,30 @@ def main():
         assert world_spread<0.005, f"Uniform world is not uniform: {world_spread}"
         volume_signal=float(np.max(np.abs(a[...,:3]-empty[...,:3])))
         assert volume_signal>0.01, f"VDB does not affect radiance: {volume_signal}"
+        # Same process, Stage, delegate, device and volume across camera edits.
+        live_settings=dict(settings,density=1.0,generation=1)
+        with LiveWorker(renderer,Path(tmp)/"live",source,live_settings) as live:
+            first=wait_for_frame(live,source,live_settings)
+            assert first[2]>0, "No actual VDB field load recorded"
+            orbit=dict(live_settings,generation=2,
+                       camera=camera_from_bounds([box,box_b],replace(opts,azimuth=105)))
+            second=wait_for_frame(live,source,orbit)
+            assert second[2]==first[2], f"Camera change reloaded VDB: {first[2]} -> {second[2]}"
+            assert second[3]>first[3], "Camera change did not reset accumulation"
+            assert np.max(np.abs(first[1]-second[1]))>1e-4, "Camera edit did not affect pixels"
+            material=dict(orbit,generation=3,density=0.0)
+            third=wait_for_frame(live,source,material)
+            assert third[2]==first[2], "Material-only edit reloaded VDB"
+            assert np.max(np.abs(second[1]-third[1]))>0.01, "Material edit did not affect pixels"
+            restored=dict(orbit,generation=4)
+            fourth=wait_for_frame(live,job.target,restored)
+            assert fourth[2]>third[2], "New VDB asset did not load"
+            assert np.max(np.abs(second[1]-fourth[1]))<0.005, "Lossless asset rebind differs"
+            live_report={"initial_field_loads":first[2],"camera_field_loads":second[2],
+                         "material_field_loads":third[2],"asset_field_loads":fourth[2],
+                         "reset_counts":[x[3] for x in (first,second,third,fourth)]}
         args.report.write_text(json.dumps({"device":devices[0],"samples":4,"renderer":"hdCycles",
-            "world_spread":world_spread,"volume_signal":volume_signal,
+            "live_scene_index":live_report,"world_spread":world_spread,"volume_signal":volume_signal,
             "progress_percent":[x[0] for x in frames],"lossless_max_abs":max_error,
             "compiled":catalog["compiled"]},indent=2),encoding="utf-8")
 
