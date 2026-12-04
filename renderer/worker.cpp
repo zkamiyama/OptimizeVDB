@@ -148,7 +148,7 @@ UsdStageRefPtr make_stage(const fs::path& source,const json& r) {
     dome.CreateColorAttr(VtValue(GfVec3f(1.f)));
     return stage;
 }
-void write_frame(const fs::path& output,HdRenderBuffer& buffer,int width,int height) {
+void write_frame(const fs::path& output,HdRenderBuffer& buffer,int width,int height,int percent=-1) {
     if(buffer.GetFormat()!=HdFormatFloat32Vec4 ||
        buffer.GetWidth()!=unsigned(width) || buffer.GetHeight()!=unsigned(height))
         throw std::runtime_error("Unexpected Hydra AOV format or dimensions");
@@ -163,6 +163,10 @@ void write_frame(const fs::path& output,HdRenderBuffer& buffer,int width,int hei
     buffer.Unmap();
     const auto next=fs::path(output).concat(".next");
     std::ofstream f(next,std::ios::binary|std::ios::trunc);
+    if(percent>=0) {
+        const uint32_t header=uint32_t(percent);
+        f.write(reinterpret_cast<const char*>(&header),sizeof(header));
+    }
     for(int y=height-1;y>=0;--y)
         f.write(reinterpret_cast<const char*>(pixels.data()+size_t(y)*width*4),
                 std::streamsize(width*4*sizeof(float)));
@@ -231,7 +235,7 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
         auto it=stats.find("fractionDone");
         const double progress=it==stats.end()?0.0:it->second.GetWithDefault<double>(0.0);
         if(buffer && progress>0 && now-last>=std::chrono::milliseconds(100) && !fs::exists(mailbox)) {
-            write_frame(mailbox,*buffer,w,h);
+            write_frame(mailbox,*buffer,w,h,std::clamp(int(progress*100),0,99));
             ++snapshots;
             last=now;
         }

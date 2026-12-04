@@ -144,7 +144,7 @@ class ComparePage(QWidget):
         self.pairs=[]
         self.frames=None
         self.settings=QSettings("OptimizeVDB","OptimizeVDB")
-        self.preferred=str(self.settings.value("renderer/device","auto"))
+        self.preferred=str(self.settings.value("renderer/backend","auto"))
         root=QVBoxLayout(self)
         paths=QGridLayout()
         self.sequence=QComboBox()
@@ -166,7 +166,7 @@ class ComparePage(QWidget):
         controls=QGridLayout(settings)
         self.device=QComboBox()
         self.device.addItem("Auto (prefer GPU)","auto")
-        self.detect=QPushButton("Detect devices")
+        self.detect=QPushButton("Detect backends")
         self.detect.clicked.connect(lambda:self.launch("devices"))
         self.device.currentIndexChanged.connect(self.device_changed)
         self.resolution=QComboBox()
@@ -182,7 +182,7 @@ class ComparePage(QWidget):
         self.zoom=QDoubleSpinBox(); self.zoom.setRange(.05,10); self.zoom.setValue(1); self.zoom.setSingleStep(.1)
         self.parallel=QCheckBox("Render A/B concurrently"); self.parallel.setChecked(True)
         self.auto=QCheckBox("Auto-render on changes"); self.auto.setChecked(True)
-        controls.addWidget(QLabel("Device"),0,0); controls.addWidget(self.device,0,1,1,3); controls.addWidget(self.detect,0,4)
+        controls.addWidget(QLabel("Backend"),0,0); controls.addWidget(self.device,0,1,1,3); controls.addWidget(self.detect,0,4)
         self.device_status=QLabel("No renderer queried"); self.device_status.setWordWrap(True)
         controls.addWidget(self.device_status,1,0,1,5)
         for i,(name,widget) in enumerate((("Resolution",self.resolution),("Samples",self.samples),
@@ -280,7 +280,7 @@ class ComparePage(QWidget):
 
     def device_changed(self):
         self.preferred=self.device.currentData()
-        self.settings.setValue("renderer/device",self.preferred)
+        self.settings.setValue("renderer/backend",self.preferred)
         self.invalidate()
 
     def invalidate(self,*args):
@@ -310,7 +310,7 @@ class ComparePage(QWidget):
         token=self.cancel
         if operation=="render":
             self.frames=None; self.canvas.set_frames(None,None,None)
-            self.progress.setRange(0,self.samples.value()); self.progress.setValue(0)
+            self.progress.setRange(0,100); self.progress.setValue(0)
         self.thread=QThread(self)
         self.runner=PreviewRunner(operation,pair,self.options(),self.preferred,token)
         self.runner.moveToThread(self.thread)
@@ -334,7 +334,7 @@ class ComparePage(QWidget):
         self.device.blockSignals(True); self.device.clear()
         self.device.addItem("Auto (prefer GPU)","auto")
         for d in catalog["devices"]:
-            text=f'{d["backend"]} · {d["name"]}'
+            text=d["backend"]
             if not d["driver_ok"]: text+=" (driver outdated)"
             self.device.addItem(text,d["id"])
             if not d["driver_ok"]:
@@ -350,7 +350,7 @@ class ComparePage(QWidget):
     @Slot(object)
     def on_selected(self,device):
         if not self.cancel.is_set():
-            self.status.setText(f'Rendering on {device["backend"]} · {device["name"]}')
+            self.status.setText(f'Rendering with hdCycles · {device["backend"]}')
 
     @Slot(int,int,object,object)
     def on_frames(self,count,total,a,b):
@@ -359,7 +359,7 @@ class ComparePage(QWidget):
         self.frames=(a,b)
         self.progress.setValue(count)
         err=float(np.max(np.abs(a[...,:3]-b[...,:3])))
-        self.status.setText(f"{count}/{total} matched spp · linear RGB max error {err:.6g}")
+        self.status.setText(f"{count}% complete · linear RGB max error {err:.6g}" + (" (progressive noise included)" if count<total else ""))
         self.display()
 
     def display(self,*args):

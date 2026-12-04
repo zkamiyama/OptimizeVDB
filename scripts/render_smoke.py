@@ -6,7 +6,7 @@ from threading import Event
 import tempfile
 import numpy as np
 from optimizevdb.service import worker_path, invoke, optimize, plan
-from optimizevdb.render import renderer_path, request, render_pair, RenderOptions, camera_from_bounds, render_chunk
+from optimizevdb.render import renderer_path, request, render_pair, RenderOptions, camera_from_bounds, render_single
 
 def main():
     p=argparse.ArgumentParser()
@@ -28,7 +28,7 @@ def main():
         render_pair(renderer,source,job.target,RenderOptions(width=96,height=96,samples=4),
                     devices[0]["id"],Event(),lambda n,t,a,b:frames.append((n,a,b)))
         n,a,b=frames[-1]
-        assert n==4 and len(frames)==3
+        assert n==100 and len(frames)>=1
         assert np.isfinite(a).all() and np.isfinite(b).all()
         assert np.std(a[...,:3])>1e-4, "Blank/nonvarying VDB render"
         max_error=float(np.max(np.abs(a-b)))
@@ -41,19 +41,19 @@ def main():
         box=request(renderer,"bounds",source,opts.density_grid)
         box_b=request(renderer,"bounds",job.target,opts.density_grid)
         camera=camera_from_bounds([box,box_b],opts)
-        settings=dict(width=96,height=96,samples=4,offset=0,length=4,
+        settings=dict(width=96,height=96,samples=4,
                       density=0.0,blackbody=0.0,density_grid=opts.density_grid,
                       temperature_grid=opts.temperature_grid,camera=camera,
                       seed=opts.seed,device=devices[0]["id"],threads=1)
-        empty=render_chunk(renderer,source,Path(tmp)/"world.rgba",
+        empty=render_single(renderer,source,Path(tmp)/"world.rgba",
                            Path(tmp)/"world.json",settings,Event())
         world_spread=float(np.max(np.ptp(empty[...,:3],axis=(0,1))))
         assert world_spread<0.005, f"Uniform world is not uniform: {world_spread}"
         volume_signal=float(np.max(np.abs(a[...,:3]-empty[...,:3])))
         assert volume_signal>0.01, f"VDB does not affect radiance: {volume_signal}"
-        args.report.write_text(json.dumps({"device":devices[0],"samples":n,
+        args.report.write_text(json.dumps({"device":devices[0],"samples":4,"renderer":"hdCycles",
             "world_spread":world_spread,"volume_signal":volume_signal,
-            "checkpoints":[x[0] for x in frames],"lossless_max_abs":max_error,
+            "progress_percent":[x[0] for x in frames],"lossless_max_abs":max_error,
             "compiled":catalog["compiled"]},indent=2),encoding="utf-8")
 
 if __name__=="__main__":

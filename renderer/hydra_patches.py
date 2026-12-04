@@ -91,7 +91,8 @@ def field_source(source):
           throw openvdb::IoError("Cannot open Unicode VDB path");
         }
         openvdb::io::Stream stream(input, false);
-        for (const auto &candidate : *stream.getGrids()) {
+        const auto grids = stream.getGrids();
+        for (const auto &candidate : *grids) {
           if (candidate->getName() == gridName) {
             grid = candidate;
             break;

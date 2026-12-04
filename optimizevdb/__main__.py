@@ -22,11 +22,11 @@ def main(argv=None) -> int:
     opt.add_argument("--half-grid", action="append", default=[], help="limit half conversion to named grids; repeat as needed")
     opt.add_argument("--jobs", type=int, default=1, help="parallel frame workers (1–32; increases RAM use)")
     opt.add_argument("--compression", choices=["auto", "blosc", "zip", "none"], default="auto")
-    sub.add_parser("devices", help="list standalone Cycles devices")
-    preview = sub.add_parser("render-compare", help="matched progressive Cycles A/B render")
+    sub.add_parser("devices", help="list detected hdCycles backends")
+    preview = sub.add_parser("render-compare", help="progressive Hydra A/B render")
     preview.add_argument("source", type=Path)
     preview.add_argument("optimized", type=Path)
-    preview.add_argument("--device", default="auto", help="device id from devices")
+    preview.add_argument("--device", default="auto", help="backend from devices (or auto)")
     preview.add_argument("--resolution", type=int, default=384)
     preview.add_argument("--samples", type=int, default=32)
     preview.add_argument("--serial", action="store_true")
@@ -50,7 +50,8 @@ def main(argv=None) -> int:
             last = []
             def report(count, total, a, b):
                 last[:] = [a,b]
-                print(json.dumps({"samples":count,"target_samples":total,
+                print(json.dumps({"progress_percent":count,"converged":count==total,
+                    "samples":args.samples if count==total else None,
                     "linear_rgba_max_abs":float(np.max(np.abs(a-b))),
                     "linear_rgba_mae":float(np.mean(np.abs(a-b)))}), flush=True)
             opts = RenderOptions(width=args.resolution,height=args.resolution,

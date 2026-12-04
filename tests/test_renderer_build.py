@@ -35,3 +35,14 @@ def test_msvc_explicit_tbb_linkage():
 def test_upstream_patch_rejects_changed_layout():
     with pytest.raises(RuntimeError, match="layout changed"):
         configure_upstream("add_subdirectory(other)")
+
+
+def test_nanovdb_patch_preserves_precision():
+    from renderer.hydra_patches import enable_nanovdb
+    before='  message(STATUS "NanoVDB is not part of the USD package, disabling WITH_CYCLES_NANOVDB")\n  set(WITH_CYCLES_NANOVDB OFF)\n  unset(_pxr_library_dir)'
+    after=enable_nanovdb(before)
+    assert "set(WITH_CYCLES_NANOVDB OFF)" not in after
+    assert "USD_OVERRIDE_PYTHON ON" in after
+    assert "precision" not in after
+    with pytest.raises(RuntimeError,match="Pinned upstream changed"):
+        enable_nanovdb("changed upstream")
