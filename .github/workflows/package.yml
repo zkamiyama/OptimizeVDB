@@ -1,7 +1,7 @@
 name: Development installer smoke
 on:
   push:
-    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml', 'renderer/pixi.toml', 'renderer/cycles-pin.txt', 'pixi.toml']
+    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml']
   workflow_dispatch:
 permissions:
   contents: read

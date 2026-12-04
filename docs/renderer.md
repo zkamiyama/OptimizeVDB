@@ -11,3 +11,7 @@ The first progressive implementation uses disjoint sample subsets and weighted a
 Density is a selected FloatGrid; optional blackbody uses a selected temperature FloatGrid. Arbitrary vector color, heterogeneous transforms and custom shaders remain future work. Linear difference is independent of sRGB display. Real EmberGen caches, DCC appearance match, GPU backend support and build success must be tested before claiming production readiness.
 
 Upstream primary source: https://github.com/blender/cycles/tree/6ea3d9bcd81a24e880f3b0cb71863cc8077c3288/src
+
+### Apple Silicon build
+
+Cycles' SSE2NEON finder expects a directory directly containing sse2neon.h, whereas conda-forge installs the header at include/sse2neon/sse2neon.h. The build driver now sets the native macOS architecture and passes SSE2NEON_INCLUDE_DIR explicitly; it fails early if the header is missing rather than falling through to unsupported x86 SSE compiler flags. Regression tests cover this layout. Reference: https://github.com/conda-forge/sse2neon-feedstock/blob/main/recipe/build.sh and the pinned Cycles src/cmake/Modules/Findsse2neon.cmake.

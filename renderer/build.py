@@ -1,6 +1,7 @@
 """Build the pinned standalone Cycles adapter; no Blender checkout or SDK download."""
 import argparse
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,6 +13,25 @@ PIN = (HERE / "cycles-pin.txt").read_text().strip()
 
 def run(*args, cwd=ROOT):
     subprocess.run([str(a) for a in args], check=True, cwd=cwd)
+
+def architecture_args(prefix: Path, system: str, machine: str) -> list[str]:
+    """Match the native compiler target and locate conda-forge's nested SSE2NEON header."""
+    if system != "darwin":
+        return []
+    arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x86_64"}.get(machine.lower())
+    if arch is None:
+        raise RuntimeError(f"Unsupported macOS architecture: {machine}")
+    args = [f"-DCMAKE_OSX_ARCHITECTURES:STRING={arch}"]
+    if arch == "arm64":
+        # conda-forge installs include/sse2neon/sse2neon.h.
+        # Upstream Findsse2neon only looks for sse2neon.h in include/.
+        candidates = (prefix / "include/sse2neon", prefix / "include")
+        directory = next((p for p in candidates if (p / "sse2neon.h").is_file()), None)
+        if directory is None:
+            raise RuntimeError("Apple Silicon requires SSE2NEON in the active renderer Pixi environment")
+        args.append(f"-DSSE2NEON_INCLUDE_DIR:PATH={directory}")
+    return args
+
 
 def build(backends, jobs, extra):
     checkout = ROOT / "build" / "cycles-src"
@@ -50,7 +70,8 @@ def build(backends, jobs, extra):
     run("cmake","-S",checkout,"-B",build_dir,"-G","Ninja",
         "-DCMAKE_BUILD_TYPE=Release",f"-DCMAKE_PREFIX_PATH={prefix}",
         f"-DCMAKE_INSTALL_PREFIX={dest}", "-DBUILD_TESTING=OFF",
-        *(f"-D{k}={'ON' if v else 'OFF'}" for k,v in flags.items()), *extra)
+        *(f"-D{k}={'ON' if v else 'OFF'}" for k,v in flags.items()),
+        *architecture_args(prefix, sys.platform, platform.machine()), *extra)
     run("cmake","--build",build_dir,"--parallel",str(jobs))
     run("cmake","--install",build_dir)
     print(f"Renderer install: {dest}")
