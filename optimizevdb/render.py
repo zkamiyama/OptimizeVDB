@@ -16,6 +16,7 @@ from threading import Event
 
 import numpy as np
 from .service import Cancelled
+from .worker_process import popen_worker, windows_worker_environment
 
 @dataclass(frozen=True)
 class RenderOptions:
@@ -72,7 +73,10 @@ def renderer_environment(worker):
     env["PXR_PLUGINPATH_NAME"]=os.pathsep.join(str(p) for p in plugins if p.is_dir())
     frozen=getattr(sys,"frozen",False)
     if os.name=="nt":
-        env["PATH"]=os.pathsep.join(paths+[env.get("PATH","")])
+        if frozen:
+            env=windows_worker_environment(env, paths)
+        else:
+            env["PATH"]=os.pathsep.join(paths+[env.get("PATH","")])
     elif sys.platform=="darwin":
         # Conda install names should be relocatable; this aids developer builds.
         env["DYLD_FALLBACK_LIBRARY_PATH"]=os.pathsep.join(paths+([] if frozen else [env.get("DYLD_FALLBACK_LIBRARY_PATH","")]))
@@ -134,7 +138,7 @@ def request(worker, *args, cancel: Event | None = None):
         raise Cancelled("Preview cancelled")
     command = [str(worker), *(str(a) for a in args)]
     env = renderer_environment(worker)
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    with popen_worker(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           shell=False, env=env) as p:
         try:
             while True:
@@ -150,7 +154,7 @@ def request(worker, *args, cancel: Event | None = None):
             p.communicate()
             raise
         if p.returncode:
-            message = failure_message(p.returncode, stdout, stderr)
+            message = f"Worker command: {command[1]}\n" + failure_message(p.returncode, stdout, stderr)
             if p.returncode < 0 and (cancel is None or not cancel.is_set()):
                 message += crash_backtrace(command, env)
             raise RuntimeError(message)
@@ -215,7 +219,7 @@ def render_single(worker,source,target,config,settings,cancel,update=lambda n,f:
     mailbox=Path(str(target)+".progress")
     # Files, not undrained pipes: verbose native output cannot deadlock IPR.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-        with subprocess.Popen(command,stdout=stdout,stderr=stderr,env=env,shell=False) as proc:
+        with popen_worker(command,stdout=stdout,stderr=stderr,env=env,shell=False) as proc:
             try:
                 while proc.poll() is None:
                     if cancel.is_set():
@@ -232,7 +236,7 @@ def render_single(worker,source,target,config,settings,cancel,update=lambda n,f:
             stdout.seek(0); stderr.seek(0)
             out,err=stdout.read(),stderr.read()
             if proc.returncode:
-                message=failure_message(proc.returncode,out,err)
+                message="Worker command: render\n"+failure_message(proc.returncode,out,err)
                 if proc.returncode<0 and not cancel.is_set():
                     message+=crash_backtrace(command,env)
                 raise RuntimeError(message)

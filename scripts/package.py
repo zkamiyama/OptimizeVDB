@@ -278,11 +278,56 @@ def windows_package(app, *, release_version=VERSION):
     run(makensis,ROOT/"packaging/windows.nsi",env=env)
     return output
 
+def direct_renderer_probe(app,source,env):
+    import numpy as np
+    from optimizevdb.render import RenderOptions, camera_from_bounds, trace_output
+    from optimizevdb.worker_process import windows_worker_environment
+
+    root=app/"renderer"
+    worker=root/("optimizevdb-render-worker"+SUFFIX)
+    child=windows_worker_environment(env,[root])
+    child["PXR_PLUGINPATH_NAME"]=os.pathsep.join(str(root/name) for name in ("hydra","usd-resources"))
+    child["CYCLES_DEVICE"]="CPU"
+    child["OPTIMIZEVDB_RENDER_THREADS"]="1"
+    def request(*args):
+        result=subprocess.run([str(worker),*map(str,args)],env=child,
+                              capture_output=True,timeout=90,check=False)
+        trace_output("DIRECT_RENDER_STDERR",result.stderr,24000)
+        trace_output("DIRECT_RENDER_STDOUT",result.stdout,8000)
+        if result.returncode:
+            raise RuntimeError(f"Direct renderer {args[0]} exited 0x{result.returncode & 0xffffffff:08X}")
+        lines=[line.removeprefix("OVDB_RESULT ") for line in result.stdout.decode("utf-8","replace").splitlines()
+               if line.startswith("OVDB_RESULT ")]
+        if len(lines)!=1:
+            raise RuntimeError("Direct renderer response missing")
+        return json.loads(lines[0])
+    bounds=request("bounds",source,"density")
+    opts=RenderOptions(width=96,height=96,samples=2)
+    settings=dict(width=96,height=96,samples=2,density=1.0,blackbody=0.0,
+                  density_grid="density",temperature_grid="temperature",
+                  camera=camera_from_bounds([bounds],opts),seed=opts.seed,device="CPU",threads=1)
+    with tempfile.TemporaryDirectory(prefix="ovdb-direct-render-") as tmp:
+        config=Path(tmp)/"request.json"
+        output=Path(tmp)/"result.rgba"
+        config.write_text(json.dumps(settings,allow_nan=False),encoding="utf-8")
+        report=request("render",source,output,config)
+        pixels=np.fromfile(output,dtype="<f4")
+        if (report.get("field_loads",0)<1 or pixels.size!=96*96*4 or
+                not np.isfinite(pixels).all() or np.std(pixels.reshape(-1,4)[:,:3])<=1e-4):
+            raise RuntimeError("Direct staged render did not produce a valid volume image")
+    print("Direct staged renderer diagnostic passed; original frozen CLI failure remains a release blocker.",flush=True)
+
+
 def smoke(app):
     env=clean_runtime_env(app)
     cli=app/("OptimizeVDB-cli"+SUFFIX)
     gui=app/("OptimizeVDB"+SUFFIX)
     native=app/"native"/("optimizevdb-worker"+SUFFIX)
+    # Include phase and raw Windows exception diagnostics in the actual
+    # relocated/installed smoke, not only the developer proof.
+    if os.environ.get("OPTIMIZEVDB_CI_BACKTRACE")=="1":
+        env["OPTIMIZEVDB_TRACE_RENDER"]="1"
+        env["OPTIMIZEVDB_CI_BACKTRACE"]="1"
     run(cli,"--help",env=env)
     with tempfile.TemporaryDirectory(prefix="ovdb-package-smoke-") as tmp:
         source=Path(tmp)/"煙.0001.vdb"
@@ -292,7 +337,18 @@ def smoke(app):
         optimized=source.parent/"Optimized"/source.name
         run(cli,"compare",source,optimized,env=env)
         run(cli,"devices",env=env)
-        run(cli,"render-compare",source,optimized,"--resolution","96","--samples","2",env=env)
+        try:
+            run(cli,"render-compare",source,optimized,"--resolution","96","--samples","2",env=env)
+        except subprocess.CalledProcessError:
+            if os.name=="nt" and env.get("OPTIMIZEVDB_CI_BACKTRACE")=="1":
+                # An independent native replay distinguishes a broken staged
+                # renderer from contamination by the frozen parent. It never
+                # substitutes for the failed packaged CLI assertion.
+                try:
+                    direct_renderer_probe(app,source,env)
+                except Exception as error:
+                    print("Direct staged renderer diagnostic failed: "+ascii(str(error)),flush=True)
+            raise
         if original!=digest(source):
             raise RuntimeError("Packaged CLI modified source")
     run(gui,"--smoke-test",env=env)

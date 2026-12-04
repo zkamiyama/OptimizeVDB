@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Callable
 import time
 
+from .worker_process import popen_worker, windows_worker_environment
+
 try:
     import psutil
 except ImportError:
@@ -79,7 +81,7 @@ def worker_environment(worker: Path) -> dict:
     if getattr(sys, "frozen", False):
         parent = str(worker.parent)
         if os.name == "nt":
-            env["PATH"] = os.pathsep.join([parent, env.get("PATH", "")])
+            env = windows_worker_environment(env, [parent])
         elif sys.platform == "darwin":
             env["DYLD_FALLBACK_LIBRARY_PATH"] = parent
         else:
@@ -92,7 +94,7 @@ def invoke(worker: Path, *args: object, cancel: Event | None = None) -> dict:
     if cancel is not None and cancel.is_set():
         raise Cancelled("Cancelled")
     peak = None
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    with popen_worker(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           shell=False, env=worker_environment(worker)) as process:
         monitor = None
         if psutil is not None:

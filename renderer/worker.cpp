@@ -43,6 +43,14 @@
 #include <cstdlib>
 #include <vector>
 #include <string>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <cstdio>
+#include <cstring>
+#endif
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -50,6 +58,61 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 const TfToken plugin("HdCyclesPlugin");
+bool trace_enabled() {
+    const char* value=std::getenv("OPTIMIZEVDB_TRACE_RENDER");
+    return value && std::string(value)=="1";
+}
+void trace_phase(const char* phase) {
+    if(trace_enabled()) std::cerr<<"OVDB_PHASE "<<phase<<std::endl;
+}
+#ifdef _WIN32
+// Diagnostic only: retain normal exception handling and the actual exit code.
+// Raw module-relative addresses remain useful even on runners without CDB.
+void crash_line(const char* line) {
+    DWORD written=0;
+    const HANDLE handle=GetStdHandle(STD_ERROR_HANDLE);
+    if(handle && handle!=INVALID_HANDLE_VALUE)
+        WriteFile(handle,line,static_cast<DWORD>(std::strlen(line)),&written,nullptr);
+}
+void crash_address(const char* label,void* address) {
+    HMODULE module=nullptr;
+    char path[MAX_PATH]={};
+    if(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCSTR>(address),&module)) {
+        GetModuleFileNameA(module,path,MAX_PATH-1);
+    }
+    char line[1024]={};
+    const auto offset=reinterpret_cast<uintptr_t>(address)-reinterpret_cast<uintptr_t>(module);
+    std::snprintf(line,sizeof(line),"OVDB_EXCEPTION %s %p %s+0x%llx\n",
+                  label,address,path,static_cast<unsigned long long>(offset));
+    crash_line(line);
+}
+LONG CALLBACK report_exception(EXCEPTION_POINTERS* info) {
+    const DWORD code=info->ExceptionRecord->ExceptionCode;
+    if(code!=EXCEPTION_BREAKPOINT && code!=EXCEPTION_ACCESS_VIOLATION &&
+       code!=EXCEPTION_ILLEGAL_INSTRUCTION)
+        return EXCEPTION_CONTINUE_SEARCH;
+    static volatile LONG active=0;
+    if(InterlockedCompareExchange(&active,1,0)!=0) return EXCEPTION_CONTINUE_SEARCH;
+    char line[96]={};
+    std::snprintf(line,sizeof(line),"OVDB_EXCEPTION code=0x%08lx\n",static_cast<unsigned long>(code));
+    crash_line(line);
+    crash_address("fault",info->ExceptionRecord->ExceptionAddress);
+    void* frames[32]={};
+    const USHORT count=CaptureStackBackTrace(0,32,frames,nullptr);
+    for(USHORT i=0;i<count;++i) crash_address("frame",frames[i]);
+    InterlockedExchange(&active,0);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+void enable_crash_report() {
+    const char* value=std::getenv("OPTIMIZEVDB_CI_BACKTRACE");
+    if(value && std::string(value)=="1") {
+        if(!AddVectoredExceptionHandler(1,report_exception))
+            std::cerr<<"OVDB_EXCEPTION handler unavailable: "<<GetLastError()<<std::endl;
+    }
+}
+#endif
 void reply(json value) {
     value["schema"] = 1;
     std::cout << "OVDB_RESULT " << value.dump(-1,' ',false,json::error_handler_t::replace) << std::endl;
@@ -137,7 +200,9 @@ void add_field(const UsdStageRefPtr& stage,const UsdVolVolume& vol,
     if(!oldPath.IsEmpty() && oldPath!=fieldPath) stage->RemovePrim(oldPath);
 }
 UsdStageRefPtr make_stage(const fs::path& source,const json& r) {
+    trace_phase("create USD stage");
     auto stage=UsdStage::CreateInMemory();
+    trace_phase("author USD schema and volume");
     UsdGeomSetStageUpAxis(stage,UsdGeomTokens->z);
     UsdGeomSetStageMetersPerUnit(stage,1.0);
     auto vol=UsdVolVolume::Define(stage,SdfPath("/Volume"));
@@ -145,6 +210,7 @@ UsdStageRefPtr make_stage(const fs::path& source,const json& r) {
     const float blackbody=r.value("blackbody",0.f);
     if(blackbody>0)
         add_field(stage,vol,source,r.value("temperature_grid",std::string("temperature")),"temperature");
+    trace_phase("author USD material");
     const auto material=UsdShadeMaterial::Define(stage,SdfPath("/Material"));
     auto shader=UsdShadeShader::Define(stage,SdfPath("/Material/VolumeShader"));
     shader.CreateIdAttr(VtValue(TfToken("cycles_principled_volume")));
@@ -162,6 +228,7 @@ UsdStageRefPtr make_stage(const fs::path& source,const json& r) {
     if(!material.CreateVolumeOutput(TfToken("cycles")).ConnectToSource(output) ||
        !UsdShadeMaterialBindingAPI::Apply(vol.GetPrim()).Bind(material))
         throw std::runtime_error("Unable to bind volume material");
+    trace_phase("author USD dome light");
     auto dome=UsdLuxDomeLight::Define(stage,SdfPath("/Dome"));
     dome.CreateIntensityAttr(VtValue(.25f));
     dome.CreateColorAttr(VtValue(GfVec3f(1.f)));
@@ -251,18 +318,21 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
     auto r=initial;
     validate(r);
     if(fs::exists(output)||fs::is_symlink(output)) throw std::runtime_error("Output exists");
+    trace_phase("make stage");
     auto stage=make_stage(source,r);
+    trace_phase("author camera");
     const auto cameraPath=SdfPath("/Camera");
     UsdGeomCamera::Define(stage,cameraPath).SetFromCamera(camera_value(r),UsdTimeCode::Default());
-    const char* traceEnv=std::getenv("OPTIMIZEVDB_TRACE_RENDER");
-    const bool trace=traceEnv && std::string(traceEnv)=="1";
+    const bool trace=trace_enabled();
     if(trace) {
         std::string usda;
         if(stage->GetRootLayer()->ExportToString(&usda))
             std::cerr<<"OVDB_USD_STAGE\n"<<usda<<std::endl;
     }
+    trace_phase("initialize Hydra engine");
     UsdImagingGLEngine engine(engine_params());
     verify_engine(engine);
+    trace_phase("configure Hydra engine");
     const auto requested=r.at("device").get<std::string>();
     const auto actual=engine.GetRendererSetting(TfToken("cycles:device"));
     if(!actual.IsHolding<TfToken>() || actual.UncheckedGet<TfToken>().GetString()!=requested)
@@ -296,6 +366,7 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
     int snapshots=0;
     bool delivered=false;
     std::string lastStatus;
+    bool firstRender=true;
     while(true) {
         if(live && fs::exists(stop)) break;
         if(live && fs::exists(updates)) {
@@ -326,6 +397,10 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
         if(delivered) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
+        }
+        if(firstRender) {
+            trace_phase("first Hydra render");
+            firstRender=false;
         }
         engine.Render(stage->GetPseudoRoot(),params);
         auto stats=engine.GetRenderStats();
@@ -378,6 +453,7 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
 }
 template<typename Char> int run(int argc,Char** argv) {
     try {
+        trace_phase("worker entry");
         openvdb::initialize();
         if(argc==2 && fs::path(argv[1])=="devices") reply(devices());
         else if(argc==4 && fs::path(argv[1])=="bounds")
@@ -394,7 +470,7 @@ template<typename Char> int run(int argc,Char** argv) {
 }
 }
 #ifdef _WIN32
-int wmain(int argc,wchar_t** argv){return run(argc,argv);}
+int wmain(int argc,wchar_t** argv){enable_crash_report(); return run(argc,argv);}
 #else
 int main(int argc,char** argv){return run(argc,argv);}
 #endif

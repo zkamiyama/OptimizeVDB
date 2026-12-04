@@ -2,7 +2,7 @@ name: Development installer smoke
 on:
   push:
     branches: ['**']
-    paths: ['packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -50,7 +50,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends gdb dpkg-dev binutils apt-file
           gdb --version
       - name: Verify packaged runtime environment before native build
-        run: pixi run -e package python -m pytest -q tests/test_package_environment.py
+        run: pixi run -e package python -m pytest -q tests/test_package_environment.py tests/test_worker_process.py
       - name: Build pinned OpenUSD and hdCycles CPU renderer
         env:
           OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS: "1"
@@ -66,6 +66,8 @@ jobs:
         shell: bash
         env:
           RC_TAG: ${{ inputs.rc_tag }}
+          OPTIMIZEVDB_TRACE_RENDER: "1"
+          OPTIMIZEVDB_CI_BACKTRACE: "1"
         run: |
           args=(--installer-smoke)
           if [[ "$RUNNER_OS" == "Linux" ]]; then args+=(--resolve-linux-build-deps); fi

@@ -18,6 +18,7 @@ import numpy as np
 
 from .render import request, choose_device, camera_from_bounds, renderer_environment, failure_message, trace_output
 from .service import Cancelled
+from .worker_process import popen_worker
 
 @dataclass(frozen=True)
 class View:
@@ -74,7 +75,7 @@ class LiveWorker:
         self.stdout=tempfile.TemporaryFile()
         self.stderr=tempfile.TemporaryFile()
         try:
-            self.process=subprocess.Popen([str(worker),"serve",str(source),str(self.target),str(config)],
+            self.process=popen_worker([str(worker),"serve",str(source),str(self.target),str(config)],
                 stdout=self.stdout,stderr=self.stderr,env=env,shell=False)
         except BaseException:
             self.stdout.close()
