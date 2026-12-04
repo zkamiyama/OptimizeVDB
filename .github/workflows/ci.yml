@@ -31,6 +31,8 @@ jobs:
           cache: false
       - name: Resolve Pixi dependencies
         run: pixi install -e native
+      - name: Python syntax check
+        run: pixi run -e native python -m compileall -q optimizevdb scripts renderer
       - name: Build and test
         run: pixi run -e native test
       - name: Synthetic benchmark

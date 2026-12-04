@@ -33,3 +33,7 @@ The GPU workflow requires an already provisioned runner labeled self-hosted, opt
 The GitHub repository is public. Do not upload installer payloads, GPU SDKs, or create public GitHub releases until the owner selects the project license and reviews bundled Qt/PyInstaller/Cycles/OpenVDB and transitive license obligations. Dependency JSON and lock files are evidence for review, not a finished SBOM or redistribution clearance. CPU package CI uploads only reports/dependency metadata. Signing and macOS notarization require owner-provided credentials and approval. No signing keys are requested or created.
 
 Real EmberGen cache benchmarks, supported DCC versions, actual clean-machine installation and hardware tests are mandatory before stable distribution.
+
+## CI cost control
+
+Normal optimizer changes run the short core/GUI CI. The longer Cycles CPU workflow runs for renderer-source/protocol changes. The installer workflow runs for packaging, pinned renderer dependency and package-manifest changes or manual dispatch; it builds the renderer once per OS and reuses the native build for render and packaged-app smoke. Long workflow jobs finish their running revision rather than being killed at every push. Before release, dispatch the installer workflow on the exact candidate revision (a passing older SHA is not sufficient).

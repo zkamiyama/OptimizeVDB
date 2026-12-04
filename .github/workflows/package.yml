@@ -1,13 +1,13 @@
 name: Development installer smoke
 on:
   push:
-    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml']
+    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml', 'renderer/pixi.toml', 'renderer/cycles-pin.txt', 'pixi.toml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: package-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   package:
     strategy:
@@ -28,13 +28,18 @@ jobs:
           cache: false
       - name: Build pinned Cycles CPU renderer
         run: pixi run --manifest-path renderer/pixi.toml build
-      - name: Build and smoke-test native installer
-        run: pixi run -e package package --installer-smoke
+      - name: Build optimizer in packaging environment
+        run: pixi run -e package build
+      - name: Verify real CPU render using the built native optimizer
+        run: pixi run -e package python -m scripts.render_smoke
+      - name: Build and smoke-test native installer (reuse compiled workers)
+        run: pixi run -e package python -m scripts.package --installer-smoke
       # Public repository: no executable payload upload before licensing review.
       - uses: actions/upload-artifact@v4
         with:
           name: package-report-${{ matrix.os }}
           path: |
+            render-smoke.json
             dist/package-report.json
             dist/OptimizeVDB/notices/*.json
             dist/OptimizeVDB/notices/*lock
