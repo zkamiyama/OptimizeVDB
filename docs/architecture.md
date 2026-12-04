@@ -25,7 +25,7 @@ Stage into a temporary directory on the destination filesystem and publish only 
 
 ## Renderer (Hydra migration)
 
-Use a public OpenUSD host with upstream hdCycles. One persistent Hydra/Cycles session per A/B render generation; no repeated sample-subset processes. Use standard NanoVDB precision, separate linear FP32 AOVs, backend-level Auto/manual selection. GUI composes split/wipe/difference; numeric VDB comparison remains an independent CLI/CI operation. Pin OpenUSD 26.05 and Cycles, enable NanoVDB in the same Pixi dependency prefix. Acceptance requires real volume rendering and relocated package tests on each OS; GPU backends require real devices.
+Use a public OpenUSD host with upstream hdCycles. Two persistent Hydra/Cycles sessions across USD Stage edits (default concurrent mode); no repeated sample-subset processes. Use standard NanoVDB precision, separate linear FP32 AOVs, backend-level Auto/manual selection. GUI composes split/wipe/difference; numeric VDB comparison remains an independent CLI/CI operation. Pin OpenUSD 26.05 and Cycles, enable NanoVDB in the same Pixi dependency prefix. Acceptance requires real volume rendering and relocated package tests on each OS; GPU backends require real devices.
 
 ## References for implementation
 

@@ -30,3 +30,5 @@ References:
 Historical direct-adapter crash: run 47283468372, GDB in Background::device_update -> ShaderManager::get_shader_id. Upstream hydra/session.cpp explicitly warns that shader.h must precede background.h or the bool overload may be selected. This is the motivation for replacing internal calls with the upstream delegate. Historical diagnostic changes remain in git history.
 
 The historical Actions workflow name `Standalone Cycles CPU proof` is preserved for existing CI monitors; the implementation is now Hydra-based.
+
+Compiler compatibility: the initial Hydra build on Linux and macOS failed because `openvdb/io/Stream.h` does not define `FloatGrid` or `initialize`, and USD 26.05 uses `GfCamera::FOVVertical`. The public host now includes `openvdb/openvdb.h` explicitly and uses the declared enum value. Evidence: Actions run 47288002892. The new build and live-scene smoke must still pass.

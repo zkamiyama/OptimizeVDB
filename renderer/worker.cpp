@@ -26,6 +26,7 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
+#include <openvdb/openvdb.h>
 #include <openvdb/io/Stream.h>
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -204,7 +205,7 @@ GfCamera camera_value(const json& r) {
     GfCamera camera;
     camera.SetTransform(view.GetInverse());
     camera.SetPerspectiveFromAspectRatioAndFieldOfView(
-        double(r.at("width").get<int>())/r.at("height").get<int>(),45.0,GfCamera::FOV_VERTICAL);
+        double(r.at("width").get<int>())/r.at("height").get<int>(),45.0,GfCamera::FOVVertical);
     return camera;
 }
 void update_scene(const UsdStageRefPtr& stage, const fs::path& source, const json& r,
