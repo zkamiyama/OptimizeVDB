@@ -1,4 +1,4 @@
-"""Build the pinned standalone Cycles adapter; no Blender checkout or SDK download."""
+"""Build pinned hdCycles and an OpenUSD-only headless renderer host."""
 import argparse
 import os
 import platform
@@ -56,7 +56,9 @@ def build(backends, jobs, extra):
         run("git", "remote", "add", "origin", "https://github.com/blender/cycles.git", cwd=checkout)
     run("git", "fetch", "--depth", "1", "origin", PIN, cwd=checkout)
     run("git", "checkout", "--detach", "--force", PIN, cwd=checkout)
-    run("git", "restore", "--source", PIN, "--", "CMakeLists.txt", "src/app/CMakeLists.txt", cwd=checkout)
+    from hydra_patches import PATCHES, apply
+    run("git", "restore", "--source", PIN, "--", "CMakeLists.txt", "src/app/CMakeLists.txt", *PATCHES, cwd=checkout)
+    apply(checkout)
     root_cmake = checkout / "CMakeLists.txt"
     root_cmake.write_text(configure_upstream(root_cmake.read_text(encoding="utf-8")), encoding="utf-8")
     run("git", "submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
@@ -71,10 +73,10 @@ def build(backends, jobs, extra):
     flags = {
         "WITH_LIBS_PRECOMPILED": False, "WITH_CYCLES_STANDALONE_GUI": False,
         "WITH_CYCLES_OPENVDB": True, "WITH_CYCLES_NANOVDB": True,
-        "WITH_CYCLES_OSL": False, "WITH_CYCLES_USD": False,
+        "WITH_CYCLES_OSL": False, "WITH_CYCLES_USD": True,
         "WITH_CYCLES_ALEMBIC": False, "WITH_CYCLES_OPENSUBDIV": False,
         "WITH_CYCLES_EMBREE": False, "WITH_CYCLES_OPENIMAGEDENOISE": False,
-        "WITH_CYCLES_HYDRA_RENDER_DELEGATE": False,
+        "WITH_CYCLES_HYDRA_RENDER_DELEGATE": True,
         "WITH_CYCLES_DEVICE_CUDA": "CUDA" in backends,
         "WITH_CYCLES_DEVICE_OPTIX": "OPTIX" in backends,
         "WITH_CYCLES_CUDA_BINARIES": "CUDA" in backends,
@@ -90,12 +92,16 @@ def build(backends, jobs, extra):
     run("cmake","-S",checkout,"-B",build_dir,"-G","Ninja",
         f"-DCMAKE_BUILD_TYPE={build_type}",f"-DCMAKE_PREFIX_PATH={prefix}", *debug_args,
         f"-DCMAKE_INSTALL_PREFIX={dest}", "-DBUILD_TESTING=OFF",
+        f"-DPXR_ROOT={prefix}", f"-DPython3_EXECUTABLE={sys.executable}",
+        f"-DPython_EXECUTABLE={sys.executable}",
         *(f"-D{k}={'ON' if v else 'OFF'}" for k,v in flags.items()),
         *architecture_args(prefix, sys.platform, platform.machine()), *extra)
-    # Link the product worker first, before the unused upstream demo executable.
-    run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","--parallel",str(jobs))
+    # Host links only public USD/OpenVDB; hdCycles is a dynamically loaded plugin.
+    run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","hdCycles","--parallel",str(jobs))
     run("cmake","--build",build_dir,"--parallel",str(jobs))
     run("cmake","--install",build_dir)
+    if not list((dest / "hydra").rglob("plugInfo.json")):
+        raise RuntimeError("Missing installed hdCycles plugin resources")
     print(f"Renderer install: {dest}")
 
 if __name__=="__main__":

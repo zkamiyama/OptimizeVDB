@@ -1,9 +1,7 @@
-
-# OptimizeVDB standalone volume worker, added to the pinned Cycles app directory.
+# Headless OpenUSD host. It must not link any cycles_* target.
 find_package(nlohmann_json CONFIG REQUIRED)
 add_executable(optimizevdb-render-worker optimizevdb_render_worker.cpp)
-target_link_libraries(optimizevdb-render-worker PRIVATE ${LIB} nlohmann_json::nlohmann_json)
-if(CYCLES_STANDALONE_REPOSITORY)
-  cycles_install_libraries(optimizevdb-render-worker)
-endif()
+target_link_libraries(optimizevdb-render-worker PRIVATE
+  usdImagingGL usdVol usdShade usdLux usdGeom usd hd gf tf
+  bf::dependencies::optional::openvdb nlohmann_json::nlohmann_json)
 install(TARGETS optimizevdb-render-worker DESTINATION ${app_install_dir})

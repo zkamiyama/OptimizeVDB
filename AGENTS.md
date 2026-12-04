@@ -13,3 +13,5 @@
 - The public repo must not upload installers or proprietary SDKs before licensing/redistribution is cleared. GPU real-device tests are manual, isolated, dedicated self-hosted workflows. Do not run public PR code on self-hosted GPU machines.
 
 - A failing required test is a release blocker, not a waiver. Continue coding in parallel if requested, but track every current failure, identify the root cause, preserve meaningful assertions, and require green runs on the exact candidate revision. Never use continue-on-error, skip, weaker tolerances, or dummy render output to mask a failure. Diagnostic-only changes must be described as such until the actual fault is fixed.
+
+- Renderer integration uses public OpenUSD APIs and the upstream hdCycles plugin. Do not create Cycles Scene/Shader/Session nodes in the application host. Preserve upstream VDB precision and limit patches to build compatibility, backend capability reporting, headless buffer safety and Unicode file paths. A/B buffers are independently progressive; numerical VDB comparison remains separate.

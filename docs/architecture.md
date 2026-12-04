@@ -11,7 +11,7 @@ Optimize OpenVDB files/sequences for EmberGen → Blender / Unreal Engine, with 
 | Native optimization | C++ / OpenVDB direct API; vdb_tool only for diagnostic comparison |
 | Application | Python shared job planning, process execution, validation, reporting |
 | UI | PySide6 Qt Widgets; no Bun, WebView or WebGPU |
-| Preview | Standalone Cycles candidate in a separate native renderer worker |
+| Preview | OpenUSD headless Hydra host + upstream hdCycles delegate in isolated processes |
 | Packaging | PyInstaller onedir plus platform installer: Windows NSIS, macOS pkg, Linux deb (experimental) |
 | Environment | Pixi default/native; separate renderer manifest, optional CUDA toolchain, vendor SDKs when needed, package environment |
 
@@ -23,11 +23,9 @@ Initial implementation: OpenVDB-native compression and optional half serializati
 
 Stage into a temporary directory on the destination filesystem and publish only after the worker completes. Existing output is an error; partial completed sequences can be resumed by selecting remaining frames. No in-place optimization. UTF-8/Unicode paths use native filesystem streams; seekable OpenVDB archive writes retain grid offsets. The OpenVDB 13.0 API is the initial dependency baseline; format compatibility with DCC targets must be tested.
 
-## Renderer (experimental implementation)
+## Renderer (Hydra migration)
 
-Build standalone Cycles, not Blender runtime. Enumerate compiled, detected and usable device capabilities separately. Auto mode and manual device/backend setting: CPU, CUDA, OptiX, HIP, oneAPI, Metal as supported by platform and actual build. Never silently fall back from a manual selection.
-
-Compare source/optimized frame A/B with synchronized camera, transforms, light, shader, exposure and seed. The initial implementation uses disjoint Cycles sample subsets with concurrent A/B renders and weighted accumulation; paired checkpoints have equal sample counts. Persistent sessions are still a performance target. The Compare tab implements split, wipe and linear FP32 RGB difference; changing display sliders does not retrace. Interactive navigation cancels obsolete generations. Do not require a GPU to optimize files. Investigate RAM/VRAM budget, out-of-core limitations and real-device testing before claiming support.
+Use a public OpenUSD host with upstream hdCycles. One persistent Hydra/Cycles session per A/B render generation; no repeated sample-subset processes. Use standard NanoVDB precision, separate linear FP32 AOVs, backend-level Auto/manual selection. GUI composes split/wipe/difference; numeric VDB comparison remains an independent CLI/CI operation. Pin OpenUSD 26.05 and Cycles, enable NanoVDB in the same Pixi dependency prefix. Acceptance requires real volume rendering and relocated package tests on each OS; GPU backends require real devices.
 
 ## References for implementation
 
