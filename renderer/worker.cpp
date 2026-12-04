@@ -8,6 +8,7 @@
 #include <pxr/base/vt/array.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/metrics.h>
@@ -39,6 +40,7 @@
 #include <chrono>
 #include <thread>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 #include <string>
 
@@ -152,7 +154,11 @@ UsdStageRefPtr make_stage(const fs::path& source,const json& r) {
     shader.CreateInput(TfToken("color_attribute"),SdfValueTypeNames->String).Set(std::string());
     shader.CreateInput(TfToken("blackbody_intensity"),SdfValueTypeNames->Float).Set(blackbody);
     shader.CreateInput(TfToken("temperature_attribute"),SdfValueTypeNames->String).Set(std::string("temperature"));
-    auto output=shader.CreateOutput(TfToken("volume"),SdfValueTypeNames->Token);
+    // Native Cycles terminal names use the socket's case-sensitive UI name.
+    // HdCyclesMaterial::BuildShaderGraph passes the upstream output token to
+    // ShaderNode::output(), which compares ShaderIO::name() == ui_name.
+    // The USD material terminal remains "cycles:volume"; its source must be "Volume".
+    auto output=shader.CreateOutput(TfToken("Volume"),SdfValueTypeNames->Token);
     if(!material.CreateVolumeOutput(TfToken("cycles")).ConnectToSource(output) ||
        !UsdShadeMaterialBindingAPI::Apply(vol.GetPrim()).Bind(material))
         throw std::runtime_error("Unable to bind volume material");
@@ -248,6 +254,13 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
     auto stage=make_stage(source,r);
     const auto cameraPath=SdfPath("/Camera");
     UsdGeomCamera::Define(stage,cameraPath).SetFromCamera(camera_value(r),UsdTimeCode::Default());
+    const char* traceEnv=std::getenv("OPTIMIZEVDB_TRACE_RENDER");
+    const bool trace=traceEnv && std::string(traceEnv)=="1";
+    if(trace) {
+        std::string usda;
+        if(stage->GetRootLayer()->ExportToString(&usda))
+            std::cerr<<"OVDB_USD_STAGE\n"<<usda<<std::endl;
+    }
     UsdImagingGLEngine engine(engine_params());
     verify_engine(engine);
     const auto requested=r.at("device").get<std::string>();
@@ -282,6 +295,7 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
     auto started=last;
     int snapshots=0;
     bool delivered=false;
+    std::string lastStatus;
     while(true) {
         if(live && fs::exists(stop)) break;
         if(live && fs::exists(updates)) {
@@ -323,6 +337,16 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
         const int doneGen=stat_int(stats,"optimizevdb:converged_generation");
         const int loads=stat_int(stats,"optimizevdb:field_loads");
         const int resets=stat_int(stats,"optimizevdb:reset_count");
+        if(trace) {
+            const auto it=stats.find("renderProgressAnnotation");
+            const std::string status=it==stats.end()?std::string():it->second.GetWithDefault<std::string>();
+            if(status!=lastStatus) {
+                std::cerr<<"OVDB_PROGRESS "<<status<<" generation="<<generation
+                         <<" output_generation="<<outGen<<" field_loads="<<loads
+                         <<" resets="<<resets<<std::endl;
+                lastStatus=status;
+            }
+        }
         const int w=r.at("width"),h=r.at("height");
         auto* buffer=engine.GetAovRenderBuffer(HdAovTokens->color);
         // The render thread may finish an OLD tile after the camera changes.
@@ -330,6 +354,7 @@ void render(const fs::path& initialSource,const fs::path& output,const json& ini
         const bool done=outGen==generation && doneGen==generation && engine.IsConverged();
         const auto now=std::chrono::steady_clock::now();
         if(buffer && outGen==generation && (done || now-last>=std::chrono::milliseconds(100))) {
+            if(done && loads<1) throw std::runtime_error("No OpenVDB field loaded by hdCycles");
             if(done && !live) {
                 write_frame(output,*buffer,w,h);
                 reply({{"samples",r.at("samples")},{"width",w},{"height",h},{"device",requested},

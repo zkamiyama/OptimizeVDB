@@ -94,6 +94,10 @@ class LiveWorker:
                     self.process.kill()
                     self.process.wait()
         finally:
+            if os.environ.get("OPTIMIZEVDB_TRACE_RENDER")=="1":
+                self.stdout.seek(0); self.stderr.seek(0)
+                print("OVDB_LIVE_STDOUT:\n"+self.stdout.read().decode("utf-8","replace")[-8000:],flush=True)
+                print("OVDB_LIVE_STDERR:\n"+self.stderr.read().decode("utf-8","replace")[-24000:],flush=True)
             self.stdout.close()
             self.stderr.close()
 

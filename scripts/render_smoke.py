@@ -32,10 +32,12 @@ def main():
         n,a,b=frames[-1]
         assert n==100 and len(frames)>=1
         assert np.isfinite(a).all() and np.isfinite(b).all()
-        assert np.std(a[...,:3])>1e-4, "Blank/nonvarying VDB render"
+        # Keep every quality threshold; collect the uniform-world control before
+        # failing so a blank render can be distinguished from a missing dome.
+        rgb_std=float(np.std(a[...,:3]))
         max_error=float(np.max(np.abs(a-b)))
         # Same seed, same lossless data. Some GPU implementations have tiny variation.
-        assert max_error<0.005, f"Lossless A/B rendering differs: {max_error}"
+
         # Render a real zero-density control with the identical camera and
         # environment. A uniform background alone must be uniform; the
         # actual density grid must measurably change radiance.
@@ -50,8 +52,14 @@ def main():
         empty=render_single(renderer,source,Path(tmp)/"world.rgba",
                            Path(tmp)/"world.json",settings,Event())
         world_spread=float(np.max(np.ptp(empty[...,:3],axis=(0,1))))
-        assert world_spread<0.005, f"Uniform world is not uniform: {world_spread}"
         volume_signal=float(np.max(np.abs(a[...,:3]-empty[...,:3])))
+        print(json.dumps({"rgb_std":rgb_std,"rgb_range":[float(a[...,:3].min()),float(a[...,:3].max())],
+             "alpha_range":[float(a[...,3].min()),float(a[...,3].max())],
+             "world_range":[float(empty[...,:3].min()),float(empty[...,:3].max())],
+             "world_spread":world_spread,"volume_signal":volume_signal,"lossless_max_abs":max_error}),flush=True)
+        assert rgb_std>1e-4, "Blank/nonvarying VDB render"
+        assert max_error<0.005, f"Lossless A/B rendering differs: {max_error}"
+        assert world_spread<0.005, f"Uniform world is not uniform: {world_spread}"
         assert volume_signal>0.01, f"VDB does not affect radiance: {volume_signal}"
         # Same process, Stage, delegate, device and volume across camera edits.
         live_settings=dict(settings,density=1.0,generation=1)

@@ -32,3 +32,9 @@ Historical direct-adapter crash: run 47283468372, GDB in Background::device_upda
 The historical Actions workflow name `Standalone Cycles CPU proof` is preserved for existing CI monitors; the implementation is now Hydra-based.
 
 Compiler compatibility: the initial Hydra build on Linux and macOS failed because `openvdb/io/Stream.h` does not define `FloatGrid` or `initialize`, and USD 26.05 uses `GfCamera::FOVVertical`. The public host now includes `openvdb/openvdb.h` explicitly and uses the declared enum value. Evidence: Actions run 47288002892. The new build and live-scene smoke must still pass.
+
+### Native volume terminal spelling (51ffc72)
+
+All three hosted CPU builds and the normal CI passed, but the real-render gate failed with `Blank/nonvarying VDB render` on all OSes; installer verification stopped at the same gate. The pinned hdCycles material translator uses the authored terminal source output name verbatim in ShaderNode::output(), which performs case-sensitive lookup of ShaderIO::name() (the socket UI name). PrincipledVolumeNode declares `SOCKET_OUT_CLOSURE(volume, "Volume")`. Author the material terminal as `outputs:cycles:volume` connected to shader `outputs:Volume`, not lowercase `outputs:volume`. This is a concrete incorrect connection in the host, not a change to upstream rendering or precision. CI now emits the authored USD stage and bounded native logs even on exit 0, and prints the actual pixel range and zero-density control before enforcing the unchanged image-quality thresholds. No field-load, camera reuse or lossless A/B gate is skipped. The complete runtime fix remains to be verified by CI.
+Evidence: https://github.com/zkamiyama/OptimizeVDB/actions/runs/47289410343
+Sources: https://github.com/blender/cycles/blob/6ea3d9bcd81a24e880f3b0cb71863cc8077c3288/src/hydra/material.cpp and https://github.com/blender/cycles/blob/6ea3d9bcd81a24e880f3b0cb71863cc8077c3288/src/scene/shader_graph.h

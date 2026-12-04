@@ -59,6 +59,9 @@ def renderer_environment(worker):
     # Do not load a user DCC\x27s incompatible USD plugins.
     env.pop("PXR_PLUGINPATH_NAME",None)
     env["CYCLES_DEVICE"]="CPU"
+    if env.get("OPTIMIZEVDB_TRACE_RENDER")=="1":
+        env["CYCLES_LOGGING"]="1"
+        env["CYCLES_LOGGING_LEVEL"]="info"
     env["USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX"]="1"
     env["USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX_OBSERVER_RENDERER"]="1"
     if prefix:
@@ -222,6 +225,10 @@ def render_single(worker,source,target,config,settings,cancel,update=lambda n,f:
                 if proc.returncode<0 and not cancel.is_set():
                     message+=crash_backtrace(command,env)
                 raise RuntimeError(message)
+    if env.get("OPTIMIZEVDB_TRACE_RENDER")=="1":
+        # USD translation warnings can occur even when the process exits 0.
+        print("OVDB_RENDER_STDERR:\n"+err.decode("utf-8","replace")[-24000:],flush=True)
+        print("OVDB_RENDER_STDOUT:\n"+out.decode("utf-8","replace")[-8000:],flush=True)
     lines=[line.removeprefix("OVDB_RESULT ") for line in out.decode("utf-8","replace").splitlines()
            if line.startswith("OVDB_RESULT ")]
     if len(lines)!=1:
@@ -230,6 +237,8 @@ def render_single(worker,source,target,config,settings,cancel,update=lambda n,f:
     if (result.get("schema")!=1 or result.get("renderer")!="hdCycles" or
         result.get("samples")!=settings["samples"] or result.get("device")!=settings["device"]):
         raise RuntimeError("Hydra renderer result/backend mismatch")
+    if result.get("field_loads",0)<1:
+        raise RuntimeError("No actual OpenVDB field load reported")
     n,frame=_frame(target,settings)
     update(n,frame)
     return frame
