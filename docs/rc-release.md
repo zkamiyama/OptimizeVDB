@@ -23,12 +23,12 @@ The official RC workflow is .github/workflows/release-rc.yml. It produces a GitH
 
 ## Start a release
 
-After the workflow exists on the default branch, open Actions > RC release > Run workflow, choose the approved branch/commit and enter the tag. Before merging the workflow to main, an authorized maintainer can trigger the same workflow on the development revision by explicitly pushing its RC tag:
+After the workflow exists on the default branch, open Actions > RC release > Run workflow, choose the branch or tag that resolves to the approved SHA and enter the tag. Before merging the workflow to main, an authorized maintainer can trigger the same workflow on the development revision by explicitly pushing its RC tag:
 
     git tag v0.1.0-rc.1 <approved SHA>
     git push origin v0.1.0-rc.1
 
-Do not push a tag until the review materials and RC_APPROVAL are ready. An existing tag must resolve to the approved commit. A tag-triggered failure can leave the tag but never publishes a release. The workflow refuses to overwrite an existing release or tag. If an upload fails and leaves a draft, inspect it before deleting the draft and rerunning; never replace published assets silently.
+Do not push a tag until the review materials and RC_APPROVAL are ready. An existing tag must resolve to the approved commit. A tag-triggered failure can leave the tag but never publishes a release. The workflow refuses to overwrite an existing release or tag. If an upload fails and leaves a draft, inspect it before deleting the draft and starting a new workflow run; never replace published assets silently.
 
 ## Pipeline
 

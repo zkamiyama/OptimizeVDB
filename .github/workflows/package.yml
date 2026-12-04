@@ -24,6 +24,10 @@ jobs:
     timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: inputs.rc_tag != ''
+        with:
+          python-version: '3.12'
       - name: Check RC redistribution approval
         if: inputs.rc_tag != ''
         shell: bash

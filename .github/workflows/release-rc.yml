@@ -27,6 +27,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Verify exact candidate and owner redistribution review
         id: candidate
         shell: bash
@@ -64,6 +67,9 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           pattern: rc-package-*
@@ -81,15 +87,17 @@ jobs:
             gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$RC_TAG" -f sha="$CANDIDATE_SHA" >/dev/null
           fi
           ref=$(git ls-remote --tags origin "refs/tags/$RC_TAG" "refs/tags/$RC_TAG^{}")
-          resolved=$(printf '%s\n' "$ref" | awk 'END {print $1}')
+          resolved=$(printf '%s\n' "$ref" | awk '$2 ~ /\^\{\}$/ {peeled=$1; next} {base=$1} END {print peeled ? peeled : base}')
           test "$resolved" = "$CANDIDATE_SHA"
-          if gh release view "$RC_TAG" >/dev/null 2>&1; then
-            echo "A release already exists; refusing to overwrite it" >&2
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$RC_TAG" <<< "$existing"; then
+            echo "A release (including a draft) already exists; refusing to overwrite it" >&2
             exit 1
           fi
           gh release create "$RC_TAG" --verify-tag --draft --prerelease --latest=false --title "OptimizeVDB $RC_TAG" --notes-file release-notes.md rc-download/*
           # GitHub's asset metadata must match the locally verified files.
-          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RC_TAG" --jq '.id')
+          release_id=$(gh release view "$RC_TAG" --json databaseId,isDraft,isPrerelease --jq 'select(.isDraft and .isPrerelease) | .databaseId')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" > uploaded-assets.json
           python - <<'PY'
           import hashlib, json
@@ -106,4 +114,6 @@ jobs:
                   raise RuntimeError("Uploaded asset not verified: " + path.name)
           PY
           gh release edit "$RC_TAG" --draft=false --prerelease --latest=false
-          gh release view "$RC_TAG" --json url,isDraft,isPrerelease
+          result=$(gh release view "$RC_TAG" --json url,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease) | .url')
+          test -n "$result"
+          printf 'Published: %s\n' "$result"
