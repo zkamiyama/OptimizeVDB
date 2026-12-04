@@ -26,7 +26,15 @@ jobs:
         with:
           run-install: false
           cache: false
+      - name: Install native crash debugger (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gdb
+          gdb --version
       - name: Build pinned Cycles CPU renderer
+        env:
+          OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS: "1"
         run: pixi run --manifest-path renderer/pixi.toml build
       - name: Build optimizer in packaging environment
         run: pixi run -e package build

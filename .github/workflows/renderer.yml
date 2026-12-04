@@ -29,7 +29,16 @@ jobs:
         with:
           run-install: false
           cache: false
-      - run: pixi run --manifest-path renderer/pixi.toml build
+      - name: Install native crash debugger (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gdb
+          gdb --version
+      - name: Build Cycles worker
+        env:
+          OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS: "1"
+        run: pixi run --manifest-path renderer/pixi.toml build
       - run: pixi run -e desktop build
       - name: Smoke render
         env:

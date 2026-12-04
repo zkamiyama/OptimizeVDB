@@ -146,6 +146,18 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     stage("session.create");
     auto session=make_unique<Session>(params,scene_params);
     stage("session.created");
+    if(tracing()) {
+        auto* progress = &session->progress;
+        progress->set_update_callback([progress, last=ccl::string()]() mutable {
+            ccl::string status, substatus;
+            progress->get_status(status, substatus);
+            const ccl::string current = status + " | " + substatus;
+            if(current != last) {
+                std::cerr << "OVDB_PROGRESS " << current << std::endl;
+                last = current;
+            }
+        });
+    }
     if(session->progress.get_error()) throw std::runtime_error(session->progress.get_error_message());
     auto* scene=session->scene.get();
     stage("volume.create");

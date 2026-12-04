@@ -84,8 +84,11 @@ def build(backends, jobs, extra):
         "WITH_CYCLES_ONEAPI_BINARIES": "ONEAPI" in backends,
         "WITH_CYCLES_DEVICE_METAL": "METAL" in backends,
     }
+    debug_symbols = sys.platform.startswith("linux") and os.environ.get("OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS") == "1"
+    build_type = "RelWithDebInfo" if debug_symbols else "Release"
+    debug_args = ["-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG"] if debug_symbols else []
     run("cmake","-S",checkout,"-B",build_dir,"-G","Ninja",
-        "-DCMAKE_BUILD_TYPE=Release",f"-DCMAKE_PREFIX_PATH={prefix}",
+        f"-DCMAKE_BUILD_TYPE={build_type}",f"-DCMAKE_PREFIX_PATH={prefix}", *debug_args,
         f"-DCMAKE_INSTALL_PREFIX={dest}", "-DBUILD_TESTING=OFF",
         *(f"-D{k}={'ON' if v else 'OFF'}" for k,v in flags.items()),
         *architecture_args(prefix, sys.platform, platform.machine()), *extra)

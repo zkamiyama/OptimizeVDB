@@ -25,3 +25,7 @@ Evidence: workflow run 47270714944 (all three platforms reached the adapter comp
 ### Open runtime failure (2377500)
 
 The Windows, Linux and macOS renderer builds progressed beyond the previous shader array and TBB errors. Linux/macOS then failed in actual render subprocesses, and the Python error showed only an OCIO informational message, not the exit status or stdout. The message does not prove OCIO caused the failure. This revision adds stage checkpoints, both output streams, native exit status, optional Linux GDB replay for a crashed synthetic render, and the upstream standalone system initialization call. Root cause and runtime acceptance are still open; no tests were disabled.
+
+### Confirmed native crash (aa681414)
+
+The three OS builds pass, but the renderer crashes after session.start, while waiting for the rendering thread. Linux and macOS report SIGSEGV; Windows reports 0xC0000005. Session creation, VDB attachment, shader construction, camera settings and session reset return successfully. This rules out the earlier compilation failures and establishes a native invalid memory access; the OCIO info message alone does not diagnose it. Linux CI previously reported "GDB unavailable". Install GDB explicitly on the hosted Linux runner, enable lightweight C++ debug symbols, and emit Cycles Progress status transitions. A failing render is replayed under GDB without changing the original test assertions. The runtime root cause remains unconfirmed until the native stack is obtained. No acceptance gate is waived.
