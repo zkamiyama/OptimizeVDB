@@ -102,13 +102,15 @@ def stage_usd_plugins(prefix,destination):
     libraries=set()
     for index,root in enumerate(roots):
         copied=dest/str(index)
-        shutil.copytree(root,copied,symlinks=False)
+        # Schema code-generation templates are not registered runtime plugins.
+        shutil.copytree(root,copied,symlinks=False,
+                        ignore=shutil.ignore_patterns("codegenTemplates"))
         if (copied/"plugInfo.json").is_file():
             includes.append(f"{index}/plugInfo.json")
         else:
             includes.append(f"{index}/*/resources/")
-        for old in root.rglob("plugInfo.json"):
-            new=copied/old.relative_to(root)
+        for new in copied.rglob("plugInfo.json"):
+            old=root/new.relative_to(copied)
             # OpenUSD-generated plugInfo.json permits leading # comment lines.
             raw=old.read_text(encoding="utf-8-sig")
             data=json.loads("\n".join(line for line in raw.splitlines()

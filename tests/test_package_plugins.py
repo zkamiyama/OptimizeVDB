@@ -1,4 +1,5 @@
 import json
+import pytest
 from pathlib import Path
 from scripts.package import stage_usd_plugins
 
@@ -13,6 +14,11 @@ def test_relocatable_usd_plugin_manifest(tmp_path):
     manifest={"Plugins":[{"Type":"library","Name":"mock","Root":"..",
         "ResourcePath":"resources","LibraryPath":"../../libmock.so"}]}
     (resources/"plugInfo.json").write_text("# generated schema\n"+json.dumps(manifest),encoding="utf-8")
+    template=resources/"codegenTemplates"
+    template.mkdir()
+    (template/"plugInfo.json").write_text(json.dumps({"Plugins":[{
+        "Type":"library","Name":"@PLUG_INFO_NAME@",
+        "LibraryPath":"@PLUG_INFO_LIBRARY_PATH@"}]}),encoding="utf-8")
     destination=tmp_path/"relocated/renderer"
     destination.mkdir(parents=True)
     assert stage_usd_plugins(prefix,destination)=={lib.resolve()}
@@ -23,3 +29,16 @@ def test_relocatable_usd_plugin_manifest(tmp_path):
     assert (root/plugin["LibraryPath"]).resolve()==destination/"libmock.so"
     assert (root/plugin["ResourcePath"]).is_dir()
     assert (destination/"libmock.so").read_bytes()==lib.read_bytes()
+    assert not (copied.parent/"codegenTemplates").exists()
+
+
+def test_missing_runtime_usd_plugin_is_still_an_error(tmp_path):
+    prefix=tmp_path/"prefix"
+    resources=prefix/"lib/usd/mockPlugin/resources"
+    resources.mkdir(parents=True)
+    (resources/"plugInfo.json").write_text(json.dumps({"Plugins":[{
+        "Type":"library","Name":"missing","LibraryPath":"libmissing.so"}]}),encoding="utf-8")
+    destination=tmp_path/"renderer"
+    destination.mkdir()
+    with pytest.raises(RuntimeError,match="USD plugin library missing"):
+        stage_usd_plugins(prefix,destination)

@@ -81,6 +81,17 @@ def renderer_environment(worker):
     return env
 
 
+def trace_output(label, data, limit):
+    """Keep native diagnostics readable on consoles without full Unicode support."""
+    if sys.stdout is None:
+        return
+    message = label + ":\n" + data.decode("utf-8", "replace")[-limit:]
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding:
+        message = message.encode(encoding, "backslashreplace").decode(encoding)
+    print(message, flush=True)
+
+
 def failure_message(returncode, stdout, stderr):
     detail = f"Renderer exited {returncode}"
     if os.name != "nt" and returncode < 0:
@@ -227,8 +238,8 @@ def render_single(worker,source,target,config,settings,cancel,update=lambda n,f:
                 raise RuntimeError(message)
     if env.get("OPTIMIZEVDB_TRACE_RENDER")=="1":
         # USD translation warnings can occur even when the process exits 0.
-        print("OVDB_RENDER_STDERR:\n"+err.decode("utf-8","replace")[-24000:],flush=True)
-        print("OVDB_RENDER_STDOUT:\n"+out.decode("utf-8","replace")[-8000:],flush=True)
+        trace_output("OVDB_RENDER_STDERR", err, 24000)
+        trace_output("OVDB_RENDER_STDOUT", out, 8000)
     lines=[line.removeprefix("OVDB_RESULT ") for line in out.decode("utf-8","replace").splitlines()
            if line.startswith("OVDB_RESULT ")]
     if len(lines)!=1:
@@ -289,6 +300,10 @@ def render_pair(worker,source,optimized,options,device_id,cancel,progress,device
                     except Empty:
                         pass
                     if all(f.done() for f in futures) and updates.empty():
+                        # A worker may have failed after the checks at the top
+                        # of this iteration. Preserve its actual exception.
+                        for f in futures:
+                            f.result()
                         if any(x!=100 for x in percents):
                             raise RuntimeError("Incomplete Hydra render pair")
                         break

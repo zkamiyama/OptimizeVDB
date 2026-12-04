@@ -60,3 +60,61 @@ def test_frame_mailbox(tmp_path):
     path.write_bytes(b"broken")
     with pytest.raises((RuntimeError,ValueError)):
         _frame(path,{"width":2,"height":2},True)
+
+
+@pytest.mark.parametrize("encoding,expected", [
+    ("cp1252", r"\u7159.vdb"),
+    ("utf-8", "煙.vdb"),
+])
+def test_trace_output_preserves_unicode_diagnostics(monkeypatch, encoding, expected):
+    import io
+    import sys
+    from optimizevdb.render import trace_output
+
+    raw=io.BytesIO()
+    stream=io.TextIOWrapper(raw,encoding=encoding,errors="strict")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys,"stdout",stream)
+        trace_output("OVDB_RENDER_STDERR", "native diagnostic: 煙.vdb".encode("utf-8"), 24000)
+    assert "native diagnostic: "+expected in raw.getvalue().decode(encoding)
+
+
+def test_pair_preserves_worker_failure_at_completion(monkeypatch):
+    from optimizevdb import render
+    from threading import Event
+
+    catalog={"devices":[{"id":"CPU","backend":"CPU","driver_ok":True,"display_device":False}]}
+    def request(worker,command,*args,**kwargs):
+        return catalog if command=="devices" else {"min":[0,0,0],"max":[1,1,1]}
+
+    class Future:
+        def __init__(self, fails):
+            self.checks=0
+            self.fails=fails
+
+        def done(self):
+            self.checks+=1
+            return self.checks>1
+
+        def result(self):
+            if self.fails:
+                raise RuntimeError("native render failure")
+
+    class Executor:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self,*args):
+            pass
+
+        def submit(self, fn, worker, source, *args):
+            return Future(source=="A")
+
+    monkeypatch.setattr(render,"request",request)
+    monkeypatch.setattr(render,"ThreadPoolExecutor",Executor)
+    with pytest.raises(RuntimeError, match="native render failure"):
+        render.render_pair(None,"A","B",RenderOptions(width=2,height=2),
+                           "auto",Event(),lambda *args:None)
