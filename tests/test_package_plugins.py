@@ -3,13 +3,14 @@ import pytest
 from pathlib import Path
 from scripts.package import stage_usd_plugins
 
-def test_relocatable_usd_plugin_manifest(tmp_path):
+@pytest.mark.parametrize("relative", ["lib/usd","Library/bin/usd"])
+def test_relocatable_usd_plugin_manifest(tmp_path,relative):
     prefix=tmp_path/"prefix"
-    root=prefix/"lib/usd"
+    root=prefix/relative
     resources=root/"mockPlugin/resources"
     resources.mkdir(parents=True)
     (root/"plugInfo.json").write_text('{"Includes":["*/resources/"]}',encoding="utf-8")
-    lib=prefix/"lib/libmock.so"
+    lib=root.parent/"libmock.so"
     lib.write_bytes(b"mock shared library")
     manifest={"Plugins":[{"Type":"library","Name":"mock","Root":"..",
         "ResourcePath":"resources","LibraryPath":"../../libmock.so"}]}

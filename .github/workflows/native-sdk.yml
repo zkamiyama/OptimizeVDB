@@ -1,0 +1,96 @@
+name: Native SDK proof (Windows)
+on:
+  push:
+    branches: ['**']
+    paths: ['sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'optimizevdb/**', 'renderer/**', 'native/**', 'CMakeLists.txt', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'scripts/render_smoke.py', 'tests/**', 'pixi.toml', 'pixi.lock', '.github/workflows/native-sdk.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: native-sdk-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  windows-sdk:
+    runs-on: windows-2022
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+          cache: false
+      - name: Resolve Python GUI and SDK build tools (no Pixi OpenUSD/OpenVDB)
+        run: pixi install -e sdk-package
+      - name: Verify staging and process isolation before native build
+        run: pixi run -e sdk-package python -m pytest -q tests/test_sdk_layout.py tests/test_package_plugins.py tests/test_package_environment.py tests/test_worker_process.py tests/test_renderer_build.py
+      - name: Identify exact native SDK inputs
+        id: sdk-key
+        shell: pwsh
+        run: |
+          pixi run -e sdk-package python -c "from scripts.build_sdk import sdk_identity; import os; open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8').write('fingerprint=' + sdk_identity()['fingerprint'] + '\n')"
+      # No remote binary cache until the repository owner has reviewed the
+      # SDK redistribution terms. No installers, proprietary GPU SDKs or
+      # credentials are cached. Exact-key only, never a stale fallback.
+      - uses: actions/cache/restore@v4
+        id: sdk-cache
+        if: vars.SDK_CACHE_APPROVED == 'true'
+        with:
+          path: |
+            build/sdk/deps
+            build/sdk/install
+            build/sdk/sdk-build.json
+          key: native-sdk-windows-x64-${{ steps.sdk-key.outputs.fingerprint }}
+      - name: Build or reuse pinned SDK and prove relocated USD Stage
+        run: pixi run -e sdk-package python -m scripts.build_sdk prepare --jobs 2
+      - uses: actions/cache/save@v4
+        if: vars.SDK_CACHE_APPROVED == 'true' && steps.sdk-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/sdk/deps
+            build/sdk/install
+            build/sdk/sdk-build.json
+          key: native-sdk-windows-x64-${{ steps.sdk-key.outputs.fingerprint }}
+      - name: Identify renderer inputs
+        id: renderer-key
+        run: pixi run -e sdk-package python -c "from scripts.build_sdk import renderer_identity, DEFAULT; import os; open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8').write('fingerprint=' + renderer_identity(DEFAULT.resolve())['fingerprint'] + '\n')"
+      - uses: actions/cache/restore@v4
+        id: renderer-cache
+        if: vars.SDK_CACHE_APPROVED == 'true'
+        with:
+          path: |
+            build/renderer-sdk-CPU
+            build/sdk/renderer-build.json
+          key: native-sdk-renderer-windows-x64-${{ steps.renderer-key.outputs.fingerprint }}
+      - name: Build optimizer and hdCycles with the same SDK, then real CPU proof
+        run: pixi run -e sdk-package python -m scripts.build_sdk build --jobs 2
+      - uses: actions/cache/save@v4
+        if: vars.SDK_CACHE_APPROVED == 'true' && steps.renderer-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/renderer-sdk-CPU
+            build/sdk/renderer-build.json
+          key: native-sdk-renderer-windows-x64-${{ steps.renderer-key.outputs.fingerprint }}
+      - name: Build and test actual NSIS installer from the verified SDK tree
+        env:
+          OPTIMIZEVDB_TRACE_RENDER: '1'
+          OPTIMIZEVDB_CI_BACKTRACE: '1'
+        run: pixi run -e sdk-package python -m scripts.package --sdk-runtime build/sdk/runtime --installer-smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-sdk-evidence
+          path: |
+            build/sdk/sdk-build.json
+            build/sdk/renderer-build.json
+            build/sdk/deps/vcpkg/status
+            sdk-render-smoke.json
+            sdk-runtime-report.json
+            dist/package-report.json
+            dist/OptimizeVDB/notices/*.json
+            pixi.lock
+          if-no-files-found: warn
+          retention-days: 7

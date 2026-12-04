@@ -17,6 +17,7 @@ from threading import Event
 import numpy as np
 from .service import Cancelled
 from .worker_process import popen_worker, windows_worker_environment
+from .sdk_runtime import is_sdk, library_dirs, plugin_dirs, worker_root
 
 @dataclass(frozen=True)
 class RenderOptions:
@@ -38,7 +39,7 @@ def renderer_path():
     if os.environ.get("OPTIMIZEVDB_RENDERER"):
         path = Path(os.environ["OPTIMIZEVDB_RENDERER"])
     elif getattr(sys, "frozen", False):
-        path = Path(sys.executable).parent / "renderer" / name
+        path = worker_root(Path(sys.executable).parent, "renderer") / name
     else:
         path = Path(__file__).resolve().parents[1] / "build" / "renderer-CPU" / name
     if not path.is_file():
@@ -49,14 +50,15 @@ def renderer_environment(worker):
     env=os.environ.copy()
     # Each renderer can have a separate dependency prefix (CUDA/HIP/oneAPI builds).
     # Installed packages carry their own runtime files.
-    prefix=os.environ.get("OPTIMIZEVDB_RENDERER_PREFIX")
-    if not prefix and not getattr(sys,"frozen",False):
+    root=Path(worker).parent
+    sdk=is_sdk(root)
+    prefix=None if sdk else os.environ.get("OPTIMIZEVDB_RENDERER_PREFIX")
+    if not sdk and not prefix and not getattr(sys,"frozen",False):
         candidate=Path(__file__).resolve().parents[1]/"renderer"/".pixi"/"envs"/"default"
         if candidate.is_dir():
             prefix=str(candidate)
-    root=Path(worker).parent
-    paths=[str(root)]
-    plugins=[root/"hydra", root/"usd-resources"]
+    paths=list(map(str,library_dirs(root)))
+    plugins=plugin_dirs(root)
     # Do not load a user DCC\x27s incompatible USD plugins.
     env.pop("PXR_PLUGINPATH_NAME",None)
     env["CYCLES_DEVICE"]="CPU"
@@ -69,11 +71,11 @@ def renderer_environment(worker):
         paths.append(str(Path(prefix)/("Library/bin" if os.name=="nt" else "lib")))
         if os.name=="nt": paths.append(str(Path(prefix)))
         for base in (Path(prefix),Path(prefix)/"Library"):
-            plugins.extend((base/"lib/usd",base/"plugin/usd"))
+            plugins.extend((base/"lib/usd",base/"bin/usd",base/"plugin/usd"))
     env["PXR_PLUGINPATH_NAME"]=os.pathsep.join(str(p) for p in plugins if p.is_dir())
     frozen=getattr(sys,"frozen",False)
     if os.name=="nt":
-        if frozen:
+        if frozen or sdk:
             env=windows_worker_environment(env, paths)
         else:
             env["PATH"]=os.pathsep.join(paths+[env.get("PATH","")])

@@ -46,3 +46,13 @@ def test_nanovdb_patch_preserves_precision():
     assert "precision" not in after
     with pytest.raises(RuntimeError,match="Pinned upstream changed"):
         enable_nanovdb("changed upstream")
+
+
+def test_sdk_patch_uses_imported_tbb_and_keeps_python_optional():
+    from renderer.hydra_patches import enable_nanovdb
+    before='  message(STATUS "NanoVDB is not part of the USD package, disabling WITH_CYCLES_NANOVDB")\\n  set(WITH_CYCLES_NANOVDB OFF)\\n  unset(_pxr_library_dir)'
+    before=before.replace("\\n", "\n")
+    after=enable_nanovdb(before)
+    assert "if(OPTIMIZEVDB_SDK_NO_PYTHON)" in after
+    assert "set(TBB_LIBRARIES TBB::tbb)" in after
+    assert after.index("else()") < after.index("find_package(Python3 REQUIRED")

@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from scripts.package_environment import clean_runtime_env
+from optimizevdb.sdk_runtime import library_dirs, plugin_dirs, worker_root
 
 ROOT=Path(__file__).resolve().parents[1]
 DIST=ROOT/"dist"
@@ -77,7 +78,7 @@ def stage_usd_plugins(prefix,destination):
     """
     roots=[]
     for base in (prefix,prefix/"Library"):
-        for relative in ("lib/usd","plugin/usd"):
+        for relative in ("lib/usd","bin/usd","plugin/usd"):
             directory=(base/relative).resolve()
             if directory.is_dir() and directory not in roots:
                 roots.append(directory)
@@ -178,18 +179,32 @@ def stage_worker(executable,prefix,destination,resources=None):
                 copy_unique(libpath,destination/libpath.name)
     relocate(destination)
 
-def stage(renderer_dir,renderer_prefix):
+def stage(renderer_dir,renderer_prefix,sdk_runtime=None):
     DIST.mkdir(exist_ok=True)
     app=DIST/"OptimizeVDB"
     if app.exists():
         shutil.rmtree(app)
     run(sys.executable,"-m","PyInstaller","--noconfirm","--distpath",DIST,
         "--workpath",ROOT/"build/pyinstaller",ROOT/"packaging/OptimizeVDB.spec")
-    stage_worker(ROOT/"build/native"/("optimizevdb-worker"+SUFFIX),Path(sys.prefix),app/"native")
-    stage_worker(renderer_dir/("optimizevdb-render-worker"+SUFFIX),renderer_prefix,
-                 app/"renderer",resources=renderer_dir)
+    if sdk_runtime is None:
+        stage_worker(ROOT/"build/native"/("optimizevdb-worker"+SUFFIX),Path(sys.prefix),app/"native")
+        stage_worker(renderer_dir/("optimizevdb-render-worker"+SUFFIX),renderer_prefix,
+                     app/"renderer",resources=renderer_dir)
+    else:
+        from scripts.sdk_layout import verify
+        verify(sdk_runtime)
+        for name in ("optimizevdb-worker.exe","optimizevdb-render-worker.exe"):
+            if not (sdk_runtime/name).is_file():
+                raise RuntimeError(f"Missing SDK worker: {name}")
+        shutil.copytree(sdk_runtime,app/"sdk")
+        verify(app/"sdk")
     notices=app/"notices"
     notices.mkdir()
+    if sdk_runtime is not None:
+        shutil.copy2(app/"sdk/sdk-runtime.json",notices/"sdk-runtime.json")
+        for source in (ROOT/"sdk/sources.json",ROOT/"sdk/vcpkg.json",ROOT/"build/sdk/deps/vcpkg/status"):
+            shutil.copy2(source,notices/("vcpkg-status.txt" if source.name=="status" else source.name))
+        shutil.copytree(ROOT/"build/sdk/install/ovdb-notices",notices/"sdk-licenses")
     for filename in ("build-vc-runtime-report.json","package-vc-runtime-report.json"):
         report=app/"renderer"/filename
         if report.is_file():
@@ -199,10 +214,12 @@ def stage(renderer_dir,renderer_prefix):
         if f.is_file():
             shutil.copy2(f,notices/("Cycles-"+filename))
     (notices/"cycles-pin.txt").write_text((ROOT/"renderer/cycles-pin.txt").read_text(),encoding="utf-8")
-    for p in (ROOT/"pixi.lock",ROOT/"renderer/pixi.lock"):
+    locks=(ROOT/"pixi.lock",ROOT/"renderer/pixi.lock") if sdk_runtime is None else (ROOT/"pixi.lock",)
+    for p in locks:
         if p.is_file():
             shutil.copy2(p,notices/(("renderer-" if p.parent.name=="renderer" else "")+p.name))
-    for label,prefix in (("app",Path(sys.prefix)),("renderer",renderer_prefix)):
+    prefixes=(("app",Path(sys.prefix)),("renderer",renderer_prefix)) if sdk_runtime is None else (("app",Path(sys.prefix)),)
+    for label,prefix in prefixes:
         meta=prefix/"conda-meta"
         if meta.is_dir():
             records=[]
@@ -283,10 +300,10 @@ def direct_renderer_probe(app,source,env):
     from optimizevdb.render import RenderOptions, camera_from_bounds, trace_output
     from optimizevdb.worker_process import windows_worker_environment
 
-    root=app/"renderer"
+    root=worker_root(app,"renderer")
     worker=root/("optimizevdb-render-worker"+SUFFIX)
-    child=windows_worker_environment(env,[root])
-    child["PXR_PLUGINPATH_NAME"]=os.pathsep.join(str(root/name) for name in ("hydra","usd-resources"))
+    child=windows_worker_environment(env,library_dirs(root))
+    child["PXR_PLUGINPATH_NAME"]=os.pathsep.join(str(path) for path in plugin_dirs(root) if path.is_dir())
     child["CYCLES_DEVICE"]="CPU"
     child["OPTIMIZEVDB_RENDER_THREADS"]="1"
     def request(*args):
@@ -322,7 +339,11 @@ def smoke(app):
     env=clean_runtime_env(app)
     cli=app/("OptimizeVDB-cli"+SUFFIX)
     gui=app/("OptimizeVDB"+SUFFIX)
-    native=app/"native"/("optimizevdb-worker"+SUFFIX)
+    native=worker_root(app,"native")/("optimizevdb-worker"+SUFFIX)
+    native_env=env
+    if os.name=="nt":
+        from optimizevdb.worker_process import windows_worker_environment
+        native_env=windows_worker_environment(env,library_dirs(native.parent))
     # Include phase and raw Windows exception diagnostics in the actual
     # relocated/installed smoke, not only the developer proof.
     if os.environ.get("OPTIMIZEVDB_CI_BACKTRACE")=="1":
@@ -331,7 +352,7 @@ def smoke(app):
     run(cli,"--help",env=env)
     with tempfile.TemporaryDirectory(prefix="ovdb-package-smoke-") as tmp:
         source=Path(tmp)/"煙.0001.vdb"
-        run(native,"fixture",source,env=env)
+        run(native,"fixture",source,env=native_env)
         original=digest(source)
         run(cli,"optimize",source,env=env)
         optimized=source.parent/"Optimized"/source.name
@@ -393,14 +414,31 @@ def main():
     p.add_argument("--resolve-linux-build-deps",action="store_true",
                    help="Opt in to APT installation of scanner prerequisites on a disposable Linux builder")
     p.add_argument("--rc-tag", default="", help="Versioned RC installer filenames and Debian prerelease version")
+    p.add_argument("--sdk-runtime",type=Path,help="Use the verified Windows source-built SDK runtime")
     a=p.parse_args()
+    if a.sdk_runtime:
+        if os.name!="nt" or a.rc_tag:
+            p.error("SDK proof is Windows development-only until the release dependency review is updated")
+        expected=(ROOT/"build/sdk/runtime").resolve()
+        if a.sdk_runtime.resolve()!=expected:
+            p.error("SDK runtime must be the verified build/sdk/runtime tree")
+        proof_path=ROOT/"sdk-render-smoke.json"
+        if not proof_path.is_file():
+            p.error("Run the actual SDK CPU proof before packaging")
+        proof=json.loads(proof_path.read_text(encoding="utf-8"))
+        if (proof.get("sdk_runtime_sha256")!=digest(expected/"sdk-runtime.json") or
+                proof.get("renderer")!="hdCycles" or proof.get("device",{}).get("backend")!="CPU" or
+                proof.get("volume_signal",0)<=.01 or proof.get("lossless_max_abs",1)>=.005 or
+                not proof.get("live_scene_index")):
+            p.error("SDK CPU proof is missing, failed, or belongs to a different runtime")
     release_version=VERSION
     if a.rc_tag:
         from scripts.rc_release import validate_tag
         release_version=validate_tag(a.rc_tag, VERSION)
     if a.resolve_linux_build_deps and not sys.platform.startswith("linux"):
         p.error("--resolve-linux-build-deps requires Linux")
-    app=stage(a.renderer_dir.resolve(),a.renderer_prefix.resolve())
+    app=stage(a.renderer_dir.resolve(),a.renderer_prefix.resolve(),
+              a.sdk_runtime.resolve() if a.sdk_runtime else None)
     if sys.platform.startswith("linux"):
         installer=linux_package(app,resolve_build_deps=a.resolve_linux_build_deps,release_version=release_version)
         smoke(app)
@@ -412,7 +450,8 @@ def main():
     report={"installer":installer.name,"bytes":installer.stat().st_size,
             "sha256":digest(installer),"platform":platform.platform(),
             "staged_smoke":"passed","installer_smoke":"passed" if a.installer_smoke else "not run",
-            "signed":False,"published":False,"release_tag":a.rc_tag or None}
+            "signed":False,"published":False,"release_tag":a.rc_tag or None,
+            "runtime_provider":"source-sdk" if a.sdk_runtime else "legacy-pixi"}
     if sys.platform.startswith("linux"):
         report["deb_depends"]=run("dpkg-deb","-f",installer,"Depends",capture=True).stdout.strip()
         report["installer_smoke_environment"]="ubuntu:24.04 (APT, clean container)" if a.installer_smoke else None

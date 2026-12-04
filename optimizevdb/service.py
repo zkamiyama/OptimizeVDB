@@ -14,6 +14,7 @@ from collections.abc import Callable
 import time
 
 from .worker_process import popen_worker, windows_worker_environment
+from .sdk_runtime import is_sdk, library_dirs, worker_root
 
 try:
     import psutil
@@ -64,7 +65,7 @@ def worker_path(explicit: Path | None = None) -> Path:
     elif os.environ.get("OPTIMIZEVDB_WORKER"):
         path = Path(os.environ["OPTIMIZEVDB_WORKER"])
     elif getattr(sys, "frozen", False):
-        path = Path(sys.executable).parent / "native" / name
+        path = worker_root(Path(sys.executable).parent, "native") / name
     else:
         path = Path(__file__).resolve().parents[1] / "build/native" / name
     if not path.is_file():
@@ -78,10 +79,10 @@ class Cancelled(RuntimeError):
 
 def worker_environment(worker: Path) -> dict:
     env = os.environ.copy()
-    if getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False) or is_sdk(worker.parent):
         parent = str(worker.parent)
         if os.name == "nt":
-            env = windows_worker_environment(env, [parent])
+            env = windows_worker_environment(env, library_dirs(worker.parent))
         elif sys.platform == "darwin":
             env["DYLD_FALLBACK_LIBRARY_PATH"] = parent
         else:

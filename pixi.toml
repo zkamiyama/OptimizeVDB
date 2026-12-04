@@ -53,10 +53,21 @@ patchelf = "*"
 nsis = "*"
 pefile = "*"
 
-[feature.package.tasks]
+[feature.legacy-package.tasks]
 package = { cmd = "python -m scripts.package", depends-on = ["build"] }
 
+[feature.sdk-tools.dependencies]
+cmake = ">=3.24,<4"
+ninja = ">=1.11,<2"
+git = "*"
+
+[feature.sdk-tools.tasks]
+sdk-prepare = "python -m scripts.build_sdk prepare"
+sdk-build = { cmd = "python -m scripts.build_sdk build", depends-on = ["sdk-prepare"] }
+package = { cmd = "python -m scripts.package --sdk-runtime build/sdk/runtime", depends-on = ["sdk-build"] }
+
 [environments]
+sdk-package = ["sdk-tools", "gui", "package"]
 native = ["native"]
 desktop = ["native", "gui"]
-package = ["native", "gui", "package"]
+package = ["native", "gui", "package", "legacy-package"]

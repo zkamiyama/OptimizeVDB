@@ -1,0 +1,16 @@
+{
+  "vcpkg": {
+    "url": "https://github.com/microsoft/vcpkg.git",
+    "sha": "fc480a994707ac103861b3628c9fcd26b1cf8c81"
+  },
+  "openvdb": {
+    "url": "https://github.com/AcademySoftwareFoundation/openvdb.git",
+    "version": "13.0.0",
+    "sha": "7c03e1f084873cd1b3422c7ff7aec6ee681b3b38"
+  },
+  "openusd": {
+    "url": "https://github.com/PixarAnimationStudios/OpenUSD.git",
+    "version": "26.05",
+    "sha": "2095fafafd033fa23386d7ec6d58c7cc33974518"
+  }
+}

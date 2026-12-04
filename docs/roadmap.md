@@ -21,3 +21,7 @@ All six phases have code or workflow coverage on the development branch. This is
 - Phase 3: Hydra host and upstream hdCycles plugin; CPU smoke matrix, build and render verification required.
 - Phase 4: independent progressive A/B framebuffers, synchronized orbit/zoom, split/wipe/linear difference; one persistent session per side per generation. Runtime performance measurements remain open.
 - Phase 5: package staging, OS-native installers, relocated payload smoke and manual real-GPU workflow. No installer release, signing, notarization, actual GPU validation or legal clearance yet.
+
+## Source SDK migration gate
+
+Windows first: validate pinned source SDK, real relocated USD stage, unchanged optimizer semantics, CPU rendering and persistent Hydra revisions, actual NSIS installation. Then route Windows distribution to the new SDK with an updated license/lock approval; extend the same contract to Linux and macOS and test GPU-specific SDKs independently. The existing required matrices remain active during migration. No stable or RC release is implied by the new proof code.

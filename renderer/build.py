@@ -49,7 +49,7 @@ endif()
 """ + marker, 1)
 
 
-def build(backends, jobs, extra):
+def build(backends, jobs, extra, sdk_root=None):
     checkout = ROOT / "build" / "cycles-src"
     checkout.parent.mkdir(exist_ok=True)
     if not checkout.exists():
@@ -58,8 +58,14 @@ def build(backends, jobs, extra):
     run("git", "fetch", "--depth", "1", "origin", PIN, cwd=checkout)
     run("git", "checkout", "--detach", "--force", PIN, cwd=checkout)
     from hydra_patches import PATCHES, apply
-    run("git", "restore", "--source", PIN, "--", "CMakeLists.txt", "src/app/CMakeLists.txt", *PATCHES, cwd=checkout)
+    external=checkout/"src/cmake/external_libs.cmake"
+    run("git", "restore", "--source", PIN, "--", "CMakeLists.txt", "src/app/CMakeLists.txt",
+        "src/cmake/external_libs.cmake", *PATCHES, cwd=checkout)
     apply(checkout)
+    if sdk_root is not None:
+        from hydra_patches import replace_once
+        external.write_text(replace_once(external.read_text(encoding="utf-8"),
+            "  set(WITH_PYTHON ON)", "  set(WITH_PYTHON OFF)"), encoding="utf-8")
     root_cmake = checkout / "CMakeLists.txt"
     root_cmake.write_text(configure_upstream(root_cmake.read_text(encoding="utf-8")), encoding="utf-8")
     run("git", "submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
@@ -68,9 +74,17 @@ def build(backends, jobs, extra):
     with (app / "CMakeLists.txt").open("a", encoding="utf-8") as f:
         f.write((HERE / "CMakeLists.append.txt").read_text(encoding="utf-8"))
     tag = "-".join(sorted(backends))
-    build_dir = ROOT / "build" / f"cycles-{tag}"
-    dest = ROOT / "build" / f"renderer-{tag}"
+    build_dir = ROOT / "build" / (f"cycles-sdk-{tag}" if sdk_root else f"cycles-{tag}")
+    dest = ROOT / "build" / (f"renderer-sdk-{tag}" if sdk_root else f"renderer-{tag}")
     prefix = Path(sys.prefix) / ("Library" if os.name == "nt" else "")
+    cmake_prefix = [f"-DCMAKE_PREFIX_PATH={prefix}"]
+    if sdk_root is not None:
+        if os.name != "nt" or backends != {"CPU"}:
+            raise RuntimeError("The new native SDK is initially a Windows CPU proof")
+        sys.path.insert(0, str(ROOT))
+        from scripts.build_sdk import cmake_args
+        prefix=sdk_root/"install"
+        cmake_prefix=cmake_args(sdk_root)+["-DOPTIMIZEVDB_SDK_NO_PYTHON=ON"]
     flags = {
         "WITH_LIBS_PRECOMPILED": False, "WITH_CYCLES_STANDALONE_GUI": False,
         "WITH_CYCLES_OPENVDB": True, "WITH_CYCLES_NANOVDB": True,
@@ -91,7 +105,7 @@ def build(backends, jobs, extra):
     build_type = "RelWithDebInfo" if debug_symbols else "Release"
     debug_args = ["-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG"] if debug_symbols else []
     run("cmake","-S",checkout,"-B",build_dir,"-G","Ninja",
-        f"-DCMAKE_BUILD_TYPE={build_type}",f"-DCMAKE_PREFIX_PATH={prefix}", *debug_args,
+        f"-DCMAKE_BUILD_TYPE={build_type}",*cmake_prefix, *debug_args,
         f"-DCMAKE_INSTALL_PREFIX={dest}", "-DBUILD_TESTING=OFF",
         f"-DPXR_ROOT={prefix}", f"-DPython3_EXECUTABLE={sys.executable}",
         f"-DPython_EXECUTABLE={sys.executable}",
@@ -101,7 +115,7 @@ def build(backends, jobs, extra):
     run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","hdCycles","--parallel",str(jobs))
     run("cmake","--build",build_dir,"--parallel",str(jobs))
     run("cmake","--install",build_dir)
-    if os.name == "nt":
+    if os.name == "nt" and sdk_root is None:
         # Cycles installs the compiler's redist DLLs independently of Pixi.
         # Normalize before *any* proof render so the tested runtime is also
         # the runtime later used by the relocated installer.
@@ -119,5 +133,6 @@ if __name__=="__main__":
     p.add_argument("--backends",nargs="+",choices=["CPU","CUDA","OPTIX","HIP","ONEAPI","METAL"],default=["CPU"])
     p.add_argument("--jobs",type=int,default=2)
     p.add_argument("--cmake",action="append",default=[],help="Additional CMake -D argument (SDK path etc.)")
+    p.add_argument("--sdk-root",type=Path,help="Use the source-built native SDK rather than Pixi C++ packages")
     a=p.parse_args()
-    build(set(a.backends)|{"CPU"},a.jobs,a.cmake)
+    build(set(a.backends)|{"CPU"},a.jobs,a.cmake,a.sdk_root.resolve() if a.sdk_root else None)

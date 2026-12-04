@@ -12,13 +12,21 @@ def replace_once(source, old, new):
 def enable_nanovdb(source):
     source = replace_once(source,
         '  message(STATUS "NanoVDB is not part of the USD package, disabling WITH_CYCLES_NANOVDB")\n  set(WITH_CYCLES_NANOVDB OFF)',
-        '  # NanoVDB is supplied by the same Pixi prefix as OpenVDB, not by USD.')
-    return replace_once(source, '  unset(_pxr_library_dir)', '''  # The external USD package and this build share one Python ABI.
-  find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
+        '  # NanoVDB is supplied by the same dependency SDK as OpenVDB, not by USD.')
+    return replace_once(source, '  unset(_pxr_library_dir)', '''  # The source-built SDK has no Python dependency. Legacy USD uses its own ABI.
   set(USD_OVERRIDE_PYTHON ON)
-  set(PYTHON_VERSION_NO_DOTS "${Python3_VERSION_MAJOR}${Python3_VERSION_MINOR}")
-  set(PYTHON_INCLUDE_DIRS ${Python3_INCLUDE_DIRS})
-  set(PYTHON_LIBRARIES Python3::Python)
+  if(OPTIMIZEVDB_SDK_NO_PYTHON)
+    # Use vcpkg's imported TBB target: Windows oneTBB uses tbb12.lib, not tbb.lib.
+    find_package(TBB CONFIG REQUIRED COMPONENTS tbb)
+    set(TBB_LIBRARIES TBB::tbb)
+    get_target_property(TBB_INCLUDE_DIRS TBB::tbb INTERFACE_INCLUDE_DIRECTORIES)
+    set(USD_OVERRIDE_TBB ON)
+  else()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
+    set(PYTHON_VERSION_NO_DOTS "${Python3_VERSION_MAJOR}${Python3_VERSION_MINOR}")
+    set(PYTHON_INCLUDE_DIRS ${Python3_INCLUDE_DIRS})
+    set(PYTHON_LIBRARIES Python3::Python)
+  endif()
   unset(_pxr_library_dir)''')
 
 def delegate(source):

@@ -1,0 +1,36 @@
+{
+  "name": "optimizevdb-native-sdk",
+  "version": "0.1.0",
+  "builtin-baseline": "fc480a994707ac103861b3628c9fcd26b1cf8c81",
+  "dependencies": [
+    "blosc",
+    "boost-any",
+    "boost-date-time",
+    "boost-filesystem",
+    "boost-interprocess",
+    "boost-iostreams",
+    "boost-ptr-container",
+    "boost-system",
+    "boost-thread",
+    "boost-uuid",
+    "fmt",
+    "imath",
+    "libepoxy",
+    "nlohmann-json",
+    "opencolorio",
+    "openexr",
+    "openimageio",
+    {
+      "name": "opensubdiv",
+      "default-features": false,
+      "features": [
+        "opengl",
+        "patch-shader-source"
+      ]
+    },
+    "pugixml",
+    "tbb",
+    "zlib",
+    "zstd"
+  ]
+}
