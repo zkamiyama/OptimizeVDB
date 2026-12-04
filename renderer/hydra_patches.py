@@ -60,6 +60,16 @@ def delegate(source):
     return VtValue(TfToken(Device::string_from_type(
         device.multi_devices.empty() ? device.type : device.multi_devices.front().type)));
   }''')
+    source = replace_once(source, '  else if (key == HdCyclesRenderSettingsTokens->timeLimit) {', '''  else if (key == TfToken("optimizevdb:generation")) {
+    _renderParam->ovdbGeneration = value.GetWithDefault<int>(0);
+    ++_settingsVersion;
+  }
+  else if (key == HdCyclesRenderSettingsTokens->timeLimit) {''')
+    source = replace_once(source, '{"rendererName", VtValue("Cycles")},', '''{"rendererName", VtValue("Cycles")},
+          {"optimizevdb:output_generation", VtValue(_renderParam->ovdbOutput.load())},
+          {"optimizevdb:converged_generation", VtValue(_renderParam->ovdbConverged.load())},
+          {"optimizevdb:field_loads", VtValue(_renderParam->ovdbFieldLoads.load())},
+          {"optimizevdb:reset_count", VtValue(_renderParam->ovdbResets.load())},''')
     source = replace_once(source, '#include <pxr/base/tf/getenv.h>', '#include <pxr/base/tf/getenv.h>\n#include <pxr/base/vt/array.h>\n#include <algorithm>')
     return source
 
@@ -87,6 +97,7 @@ def field_source(source):
 #    include <fstream>
 #    include <algorithm>
 #  endif''')
+    source = replace_once(source, '        unique_ptr<ImageLoader> loader = make_unique<HdCyclesVolumeLoader>(filename,', '        ++static_cast<HdCyclesSession *>(renderParam)->ovdbFieldLoads;\n        unique_ptr<ImageLoader> loader = make_unique<HdCyclesVolumeLoader>(filename,')
     return replace_once(source, '      openvdb::io::File file(filePath);', '''#ifdef _WIN32
       if (std::any_of(filePath.begin(), filePath.end(), [](unsigned char c) { return c >= 128; })) {
         std::ifstream input(std::filesystem::u8path(filePath), std::ios::binary);
@@ -111,9 +122,45 @@ def output_source(source):
     source = replace_once(source,
         '        float *const data = static_cast<float *>(renderBuffer->Map());',
         '        float *const data = static_cast<float *>(renderBuffer->Map());\n        if (!data) {\n          return false;\n        }')
-    return replace_once(source,
+    source = replace_once(source,
         '          renderBuffer->Map();\n          renderBuffer->WritePixels',
         '          if (!renderBuffer->Map()) {\n            return false;\n          }\n          renderBuffer->WritePixels')
+    source = replace_once(source, '        TF_VERIFY(tile.get_pass_pixels(aovBinding.aovName.GetString(), channels, data));\n        renderBuffer->Unmap();',
+        '        const bool ok = tile.get_pass_pixels(aovBinding.aovName.GetString(), channels, data);\n        renderBuffer->Unmap();\n        if (!ok) { return false; }')
+    source = replace_once(source, '  update_render_tile(tile);', '  if (!update_render_tile(tile)) { return; }')
+    source = replace_once(source, '  }\n}\n\nbool HdCyclesOutputDriver::update_render_tile', '''  }
+  if (tile.view.compare(0, 5, "ovdb:") == 0) {
+    _renderParam->ovdbConverged.store(std::stoi(tile.view.substr(5)));
+  }
+}
+
+bool HdCyclesOutputDriver::update_render_tile''')
+    source = replace_once(source, '  return true;\n}', '''  if (tile.view.compare(0, 5, "ovdb:") == 0) {
+    _renderParam->ovdbOutput.store(std::stoi(tile.view.substr(5)));
+  }
+  return true;
+}''')
+    return source
+
+def session_header(source):
+    source = replace_once(source, '#include "hydra/config.h"', '#include "hydra/config.h"\n#include <atomic>')
+    return replace_once(source, '  CCL_NS::Session *session;\n  bool keep_nodes;', '''  CCL_NS::Session *session;
+  bool keep_nodes;
+  // Host update identity only. The renderer's own scene and accumulation are unchanged.
+  int ovdbGeneration = 0; // Hydra execution thread only.
+  std::atomic<int> ovdbOutput{0};
+  std::atomic<int> ovdbConverged{0};
+  std::atomic<int> ovdbFieldLoads{0};
+  std::atomic<int> ovdbResets{0};''')
+
+def render_pass_source(source):
+    return replace_once(source, '      session->reset(session->params, buffer_params);', '''      // BufferParams travels with the actual path-traced tile, including delayed resets.
+      // Never identify an old tile using the host's newest request number.
+      if (_renderParam->ovdbGeneration > 0) {
+        buffer_params.view = ustring("ovdb:" + std::to_string(_renderParam->ovdbGeneration));
+      }
+      ++_renderParam->ovdbResets;
+      session->reset(session->params, buffer_params);''')
 
 PATCHES = {
     "src/cmake/Modules/FindUSDPixar.cmake": enable_nanovdb,
@@ -122,6 +169,8 @@ PATCHES = {
     "src/hydra/render_buffer.cpp": buffer_source,
     "src/hydra/field.cpp": field_source,
     "src/hydra/output_driver.cpp": output_source,
+    "src/hydra/session.h": session_header,
+    "src/hydra/render_pass.cpp": render_pass_source,
 }
 
 def apply(checkout: Path):

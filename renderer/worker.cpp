@@ -11,6 +11,7 @@
 #include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/metrics.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdVol/volume.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
@@ -120,13 +121,17 @@ void setting(UsdImagingGLEngine& e,const char* key,const VtValue& v) {
     e.SetRendererSetting(TfToken(key),v);
 }
 void add_field(const UsdStageRefPtr& stage,const UsdVolVolume& vol,
-               const fs::path& path,const std::string& actual,const char* name) {
-    const auto fieldPath=vol.GetPath().AppendChild(TfToken(name));
+               const fs::path& path,const std::string& actual,const char* name,int generation=0) {
+    const auto oldPath=vol.GetFieldPath(TfToken(name));
+    const auto fieldPath=vol.GetPath().AppendChild(TfToken(std::string(name)+"_"+std::to_string(generation)));
     auto field=UsdVolOpenVDBAsset::Define(stage,fieldPath);
     field.CreateFilePathAttr(VtValue(SdfAssetPath(utf8(fs::absolute(path)))));
     field.CreateFieldNameAttr(VtValue(TfToken(actual)));
     if(!vol.CreateFieldRelationship(TfToken(name),fieldPath))
         throw std::runtime_error("Unable to bind VDB field");
+    // Rebind to a new field identity only on an asset/grid change. This also
+    // dirties the dependent volume binding on legacy Hydra delegates.
+    if(!oldPath.IsEmpty() && oldPath!=fieldPath) stage->RemovePrim(oldPath);
 }
 UsdStageRefPtr make_stage(const fs::path& source,const json& r) {
     auto stage=UsdStage::CreateInMemory();
@@ -155,7 +160,8 @@ UsdStageRefPtr make_stage(const fs::path& source,const json& r) {
     dome.CreateColorAttr(VtValue(GfVec3f(1.f)));
     return stage;
 }
-void write_frame(const fs::path& output,HdRenderBuffer& buffer,int width,int height,int percent=-1) {
+void write_frame(const fs::path& output,HdRenderBuffer& buffer,int width,int height,int percent=-1,
+                 int generation=0,int fieldLoads=0,int resets=0) {
     if(buffer.GetFormat()!=HdFormatFloat32Vec4 ||
        buffer.GetWidth()!=unsigned(width) || buffer.GetHeight()!=unsigned(height))
         throw std::runtime_error("Unexpected Hydra AOV format or dimensions");
@@ -170,7 +176,10 @@ void write_frame(const fs::path& output,HdRenderBuffer& buffer,int width,int hei
     buffer.Unmap();
     const auto next=fs::path(output).concat(".next");
     std::ofstream f(next,std::ios::binary|std::ios::trunc);
-    if(percent>=0) {
+    if(generation>0) {
+        const uint32_t header[]={uint32_t(generation),uint32_t(percent),uint32_t(fieldLoads),uint32_t(resets)};
+        f.write(reinterpret_cast<const char*>(header),sizeof(header));
+    } else if(percent>=0) {
         const uint32_t header=uint32_t(percent);
         f.write(reinterpret_cast<const char*>(&header),sizeof(header));
     }
@@ -181,36 +190,78 @@ void write_frame(const fs::path& output,HdRenderBuffer& buffer,int width,int hei
     if(!f) throw std::runtime_error("Failed writing Hydra AOV");
     fs::rename(next,output);
 }
-void render(const fs::path& source,const fs::path& output,const json& r) {
+void validate(const json& r) {
     const int w=r.at("width"),h=r.at("height"),samples=r.at("samples");
     if(w<1||h<1||w>2048||h>2048||samples<1||samples>4096)
         throw std::runtime_error("Invalid render budget");
-    if(fs::exists(output)||fs::is_symlink(output)) throw std::runtime_error("Output exists");
-    auto stage=make_stage(source,r);
-    UsdImagingGLEngine engine(engine_params());
-    verify_engine(engine);
-    const auto requested=r.at("device").get<std::string>();
-    const auto actual=engine.GetRendererSetting(TfToken("cycles:device"));
-    if(!actual.IsHolding<TfToken>() || actual.UncheckedGet<TfToken>().GetString()!=requested)
-        throw std::runtime_error("hdCycles backend selection failed: "+requested);
-    setting(engine,"cycles:samples",VtValue(samples));
-    setting(engine,"cycles:integrator:seed",VtValue(r.value("seed",12345)));
-    setting(engine,"cycles:integrator:use_adaptive_sampling",VtValue(false));
-    setting(engine,"cycles:integrator:use_denoise",VtValue(false));
-    setting(engine,"cycles:integrator:max_volume_bounce",VtValue(4));
-    setting(engine,"stageMetersPerUnit",VtValue(1.0));
-    setting(engine,"stageUpAxis",VtValue(UsdGeomTokens->z));
-    auto m=r.at("camera").get<std::vector<double>>();
+}
+GfCamera camera_value(const json& r) {
+    const auto m=r.at("camera").get<std::vector<double>>();
     if(m.size()!=12||!std::all_of(m.begin(),m.end(),[](double x){return std::isfinite(x);}))
         throw std::runtime_error("Invalid camera");
     GfVec3d eye(m[3],m[7],m[11]),forward(m[2],m[6],m[10]),up(m[1],m[5],m[9]);
     const auto view=GfMatrix4d(1.0).SetLookAt(eye,eye+forward,up);
     GfCamera camera;
     camera.SetTransform(view.GetInverse());
-    camera.SetPerspectiveFromAspectRatioAndFieldOfView(double(w)/h,45.0,GfCamera::FOV_VERTICAL);
-    engine.SetCameraState(view,camera.GetFrustum().ComputeProjectionMatrix());
+    camera.SetPerspectiveFromAspectRatioAndFieldOfView(
+        double(r.at("width").get<int>())/r.at("height").get<int>(),45.0,GfCamera::FOV_VERTICAL);
+    return camera;
+}
+void update_scene(const UsdStageRefPtr& stage, const fs::path& source, const json& r,
+                  const fs::path& oldSource,const json& old,int generation) {
+    auto vol=UsdVolVolume::Get(stage,SdfPath("/Volume"));
+    auto shader=UsdShadeShader::Get(stage,SdfPath("/Material/VolumeShader"));
+    if(oldSource!=source || r.at("density_grid")!=old.at("density_grid"))
+        add_field(stage,vol,source,r.at("density_grid").get<std::string>(),"density",generation);
+    const bool temp=r.value("blackbody",0.f)>0, oldTemp=old.value("blackbody",0.f)>0;
+    if(temp && (!oldTemp || oldSource!=source || r.at("temperature_grid")!=old.at("temperature_grid")))
+        add_field(stage,vol,source,r.at("temperature_grid").get<std::string>(),"temperature",generation);
+    if(!temp && oldTemp) {
+        const auto path=vol.GetFieldPath(TfToken("temperature"));
+        vol.BlockFieldRelationship(TfToken("temperature"));
+        if(!path.IsEmpty()) stage->RemovePrim(path);
+    }
+    if(r.at("density")!=old.at("density"))
+        shader.GetInput(TfToken("density")).Set(r.at("density").get<float>());
+    if(r.at("blackbody")!=old.at("blackbody"))
+        shader.GetInput(TfToken("blackbody_intensity")).Set(r.at("blackbody").get<float>());
+    if(r.at("camera")!=old.at("camera") || r.at("width")!=old.at("width") || r.at("height")!=old.at("height"))
+        UsdGeomCamera::Get(stage,SdfPath("/Camera")).SetFromCamera(camera_value(r),UsdTimeCode::Default());
+}
+int stat_int(const VtDictionary& stats,const char* key) {
+    const auto it=stats.find(key);
+    if(it==stats.end()||!it->second.IsHolding<int>())
+        throw std::runtime_error(std::string("Missing render statistic: ")+key);
+    return it->second.UncheckedGet<int>();
+}
+void configure_view(UsdImagingGLEngine& engine,const json& r) {
+    const int w=r.at("width"),h=r.at("height");
     engine.SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0),w,h)));
     engine.SetRenderBufferSize(GfVec2i(w,h));
+}
+void render(const fs::path& initialSource,const fs::path& output,const json& initial,bool live=false) {
+    auto source=initialSource;
+    auto r=initial;
+    validate(r);
+    if(fs::exists(output)||fs::is_symlink(output)) throw std::runtime_error("Output exists");
+    auto stage=make_stage(source,r);
+    const auto cameraPath=SdfPath("/Camera");
+    UsdGeomCamera::Define(stage,cameraPath).SetFromCamera(camera_value(r),UsdTimeCode::Default());
+    UsdImagingGLEngine engine(engine_params());
+    verify_engine(engine);
+    const auto requested=r.at("device").get<std::string>();
+    const auto actual=engine.GetRendererSetting(TfToken("cycles:device"));
+    if(!actual.IsHolding<TfToken>() || actual.UncheckedGet<TfToken>().GetString()!=requested)
+        throw std::runtime_error("hdCycles backend selection failed: "+requested);
+    setting(engine,"cycles:samples",VtValue(r.at("samples").get<int>()));
+    setting(engine,"cycles:integrator:seed",VtValue(r.value("seed",12345)));
+    setting(engine,"cycles:integrator:use_adaptive_sampling",VtValue(false));
+    setting(engine,"cycles:integrator:use_denoise",VtValue(false));
+    setting(engine,"cycles:integrator:max_volume_bounce",VtValue(4));
+    setting(engine,"stageMetersPerUnit",VtValue(1.0));
+    setting(engine,"stageUpAxis",VtValue(UsdGeomTokens->z));
+    engine.SetCameraPath(cameraPath);
+    configure_view(engine,r);
     if(!engine.SetRendererAov(HdAovTokens->color))
         throw std::runtime_error("No Hydra color AOV");
     UsdImagingGLRenderParams params;
@@ -220,37 +271,84 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     params.enableSceneMaterials=true;
     params.enableSceneLights=true;
     params.enableLighting=true;
-    auto mailbox=fs::path(output).concat(".progress");
+    const auto mailbox=fs::path(output).concat(live?".live":".progress");
+    const auto updates=fs::path(output).concat(".request");
+    const auto stop=fs::path(output).concat(".stop");
+    int generation=r.value("generation",1);
+    if(generation<1) throw std::runtime_error("Invalid generation");
+    setting(engine,"optimizevdb:generation",VtValue(generation));
     auto last=std::chrono::steady_clock::now();
-    const auto started=last;
+    auto started=last;
     int snapshots=0;
+    bool delivered=false;
     while(true) {
+        if(live && fs::exists(stop)) break;
+        if(live && fs::exists(updates)) {
+            json next;
+            {std::ifstream input(updates); input>>next;}
+            fs::remove(updates);
+            validate(next);
+            const int nextGeneration=next.at("generation");
+            if(nextGeneration<=generation || next.at("device")!=r.at("device") ||
+               next.at("threads")!=r.at("threads"))
+                throw std::runtime_error("Invalid live render update");
+            const auto nextSource=fs::u8path(next.at("source").get<std::string>());
+            update_scene(stage,nextSource,next,source,r,nextGeneration);
+            if(next.at("width")!=r.at("width")||next.at("height")!=r.at("height"))
+                configure_view(engine,next);
+            if(next.at("samples")!=r.at("samples"))
+                setting(engine,"cycles:samples",VtValue(next.at("samples").get<int>()));
+            if(next.at("seed")!=r.at("seed"))
+                setting(engine,"cycles:integrator:seed",VtValue(next.at("seed").get<int>()));
+            // A generation is a transport/accumulation identity, not a new scene.
+            generation=nextGeneration;
+            setting(engine,"optimizevdb:generation",VtValue(generation));
+            source=nextSource;
+            r=std::move(next);
+            delivered=false;
+            started=std::chrono::steady_clock::now();
+        }
+        if(delivered) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
         engine.Render(stage->GetPseudoRoot(),params);
         auto stats=engine.GetRenderStats();
         auto err=stats.find("optimizevdb:error");
         if(err!=stats.end() && err->second.IsHolding<std::string>() &&
            !err->second.UncheckedGet<std::string>().empty())
             throw std::runtime_error(err->second.UncheckedGet<std::string>());
+        const int outGen=stat_int(stats,"optimizevdb:output_generation");
+        const int doneGen=stat_int(stats,"optimizevdb:converged_generation");
+        const int loads=stat_int(stats,"optimizevdb:field_loads");
+        const int resets=stat_int(stats,"optimizevdb:reset_count");
+        const int w=r.at("width"),h=r.at("height");
         auto* buffer=engine.GetAovRenderBuffer(HdAovTokens->color);
-        if(engine.IsConverged()) {
-            if(!buffer) throw std::runtime_error("Converged without a color AOV");
-            write_frame(output,*buffer,w,h);
-            break;
-        }
+        // The render thread may finish an OLD tile after the camera changes.
+        // Never publish it as part of the new A/B pair.
+        const bool done=outGen==generation && doneGen==generation && engine.IsConverged();
         const auto now=std::chrono::steady_clock::now();
-        // One bounded mailbox per worker; no new Cycles session per sample.
-        auto it=stats.find("fractionDone");
-        const double progress=it==stats.end()?0.0:it->second.GetWithDefault<double>(0.0);
-        if(buffer && progress>0 && now-last>=std::chrono::milliseconds(100) && !fs::exists(mailbox)) {
-            write_frame(mailbox,*buffer,w,h,std::clamp(int(progress*100),0,99));
-            ++snapshots;
-            last=now;
+        if(buffer && outGen==generation && (done || now-last>=std::chrono::milliseconds(100))) {
+            if(done && !live) {
+                write_frame(output,*buffer,w,h);
+                reply({{"samples",r.at("samples")},{"width",w},{"height",h},{"device",requested},
+                       {"renderer","hdCycles"},{"snapshots",snapshots},{"field_loads",loads}});
+                return;
+            }
+            if(!fs::exists(mailbox)) {
+                const auto it=stats.find("fractionDone");
+                const double progress=it==stats.end()?0.0:it->second.GetWithDefault<double>(0.0);
+                const int pct=done?100:std::clamp(int(progress*100),0,99);
+                if(live) write_frame(mailbox,*buffer,w,h,pct,generation,loads,resets);
+                else write_frame(mailbox,*buffer,w,h,pct);
+                ++snapshots;
+                last=now;
+                if(done) delivered=true; // Retain stage, device and VDB after convergence.
+            }
         }
         if(now-started>std::chrono::minutes(15)) throw std::runtime_error("Hydra render timed out");
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
-    reply({{"samples",samples},{"width",w},{"height",h},{"device",requested},
-           {"renderer","hdCycles"},{"snapshots",snapshots}});
 }
 template<typename Char> int run(int argc,Char** argv) {
     try {
@@ -258,10 +356,10 @@ template<typename Char> int run(int argc,Char** argv) {
         if(argc==2 && fs::path(argv[1])=="devices") reply(devices());
         else if(argc==4 && fs::path(argv[1])=="bounds")
             reply(bounds(fs::path(argv[2]),utf8(fs::path(argv[3]))));
-        else if(argc==5 && fs::path(argv[1])=="render") {
+        else if(argc==5 && (fs::path(argv[1])=="render" || fs::path(argv[1])=="serve")) {
             std::ifstream config{fs::path(argv[4])};
             if(!config) throw std::runtime_error("Cannot read render request");
-            json r; config>>r; render(fs::path(argv[2]),fs::path(argv[3]),r);
+            json r; config>>r; render(fs::path(argv[2]),fs::path(argv[3]),r,fs::path(argv[1])=="serve");
         } else throw std::runtime_error("Usage: devices | bounds VDB GRID | render VDB RGBA REQUEST.json");
         return 0;
     } catch(const std::exception& error) {
