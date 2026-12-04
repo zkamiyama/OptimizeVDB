@@ -93,7 +93,7 @@ def resolve_dependencies(executable, staged, prefix, system32, *,
         visited.add(consumer)
         for imported in imports(consumer):
             name = imported.casefold()
-            if name.startswith(("api-ms-win-", "ext-ms-win-")):
+            if name.startswith(("api-ms-win-", "ext-ms-win-", "ext-ms-win32-")):
                 continue
             if name in chosen or name in os_imports:
                 continue
