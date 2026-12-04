@@ -1,0 +1,36 @@
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from .service import invoke, optimize, plan, worker_path
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="OptimizeVDB")
+    parser.add_argument("--worker", type=Path, help="override native worker path")
+    sub = parser.add_subparsers(dest="command", required=True)
+    inspect = sub.add_parser("inspect", help="read grid statistics")
+    inspect.add_argument("input", type=Path)
+    opt = sub.add_parser("optimize", help="optimize a VDB file or directory (nonrecursive)")
+    opt.add_argument("inputs", type=Path, nargs="+")
+    opt.add_argument("--output-dir", type=Path)
+    opt.add_argument("--precision", choices=["preserve", "half"], default="preserve")
+    opt.add_argument("--compression", choices=["auto", "blosc", "zip", "none"], default="auto")
+    args = parser.parse_args(argv)
+    try:
+        worker = worker_path(args.worker)
+        if args.command == "inspect":
+            print(json.dumps(invoke(worker, "inspect", args.input), ensure_ascii=True))
+        else:
+            for job in plan(args.inputs, args.output_dir):
+                print(json.dumps(optimize(job, worker, args.precision, args.compression),
+                                 ensure_ascii=True), flush=True)
+        return 0
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"OptimizeVDB: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

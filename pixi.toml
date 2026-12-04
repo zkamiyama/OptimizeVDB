@@ -1,0 +1,38 @@
+[workspace]
+name = "optimizevdb"
+version = "0.1.0"
+channels = ["conda-forge"]
+platforms = ["linux-64", "win-64", "osx-arm64", "osx-64"]
+
+[dependencies]
+python = "3.12.*"
+pytest = ">=8,<10"
+
+[feature.native.dependencies]
+openvdb = "13.0.*"
+cmake = ">=3.24,<5"
+ninja = ">=1.11,<2"
+nlohmann_json = ">=3.11,<4"
+tbb-devel = "*"
+libboost-devel = "*"
+blosc = "*"
+zlib = "*"
+libzlib = "*"
+
+[feature.native.target.linux-64.dependencies]
+cxx-compiler = "*"
+
+[feature.native.target.osx-arm64.dependencies]
+cxx-compiler = "*"
+
+[feature.native.target.osx-64.dependencies]
+cxx-compiler = "*"
+
+[feature.native.tasks]
+build = "python scripts/build_native.py"
+test-native = { cmd = "ctest --test-dir build/native --output-on-failure", depends-on = ["build"] }
+test = { cmd = "python -m pytest -q", depends-on = ["test-native"] }
+cli = "python -m optimizevdb"
+
+[environments]
+native = ["native"]
