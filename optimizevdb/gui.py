@@ -211,10 +211,15 @@ class Window(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv)
+    smoke = "--smoke-test" in sys.argv
+    app = QApplication([a for a in sys.argv if a != "--smoke-test"])
     app.setApplicationName("OptimizeVDB")
     window = Window()
     window.show()
+    if smoke:
+        app.processEvents()
+        window.close()
+        return 0
     return app.exec()
 
 

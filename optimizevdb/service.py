@@ -73,13 +73,26 @@ class Cancelled(RuntimeError):
     pass
 
 
+def worker_environment(worker: Path) -> dict:
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False):
+        parent = str(worker.parent)
+        if os.name == "nt":
+            env["PATH"] = os.pathsep.join([parent, env.get("PATH", "")])
+        elif sys.platform == "darwin":
+            env["DYLD_FALLBACK_LIBRARY_PATH"] = parent
+        else:
+            env["LD_LIBRARY_PATH"] = parent
+    return env
+
+
 def invoke(worker: Path, *args: object, cancel: Event | None = None) -> dict:
     command = [str(worker), *(str(a) for a in args)]
     if cancel is not None and cancel.is_set():
         raise Cancelled("Cancelled")
     peak = None
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          shell=False) as process:
+                          shell=False, env=worker_environment(worker)) as process:
         monitor = None
         if psutil is not None:
             try:

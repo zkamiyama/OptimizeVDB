@@ -34,7 +34,7 @@ def renderer_path():
     if os.environ.get("OPTIMIZEVDB_RENDERER"):
         path = Path(os.environ["OPTIMIZEVDB_RENDERER"])
     elif getattr(sys, "frozen", False):
-        path = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "renderer" / name
+        path = Path(sys.executable).parent / "renderer" / name
     else:
         path = Path(__file__).resolve().parents[1] / "build" / "renderer-CPU" / name
     if not path.is_file():
@@ -53,13 +53,14 @@ def renderer_environment(worker):
     paths=[str(Path(worker).parent)]
     if prefix:
         paths.append(str(Path(prefix)/("Library/bin" if os.name=="nt" else "lib")))
+    frozen=getattr(sys,"frozen",False)
     if os.name=="nt":
         env["PATH"]=os.pathsep.join(paths+[env.get("PATH","")])
     elif sys.platform=="darwin":
         # Conda install names should be relocatable; this aids developer builds.
-        env["DYLD_FALLBACK_LIBRARY_PATH"]=os.pathsep.join(paths+[env.get("DYLD_FALLBACK_LIBRARY_PATH","")])
+        env["DYLD_FALLBACK_LIBRARY_PATH"]=os.pathsep.join(paths+([] if frozen else [env.get("DYLD_FALLBACK_LIBRARY_PATH","")]))
     else:
-        env["LD_LIBRARY_PATH"]=os.pathsep.join(paths+[env.get("LD_LIBRARY_PATH","")])
+        env["LD_LIBRARY_PATH"]=os.pathsep.join(paths+([] if frozen else [env.get("LD_LIBRARY_PATH","")]))
     return env
 
 

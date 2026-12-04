@@ -145,7 +145,6 @@ class ComparePage(QWidget):
         self.frames=None
         self.settings=QSettings("OptimizeVDB","OptimizeVDB")
         self.preferred=str(self.settings.value("renderer/device","auto"))
-        self.preferred_seen=False
         root=QVBoxLayout(self)
         paths=QGridLayout()
         self.sequence=QComboBox()
@@ -313,7 +312,7 @@ class ComparePage(QWidget):
             self.frames=None; self.canvas.set_frames(None,None,None)
             self.progress.setRange(0,self.samples.value()); self.progress.setValue(0)
         self.thread=QThread(self)
-        self.runner=PreviewRunner(operation,pair,self.options(),self.device.currentData(),token)
+        self.runner=PreviewRunner(operation,pair,self.options(),self.preferred,token)
         self.runner.moveToThread(self.thread)
         self.thread.started.connect(self.runner.run)
         # Bound QObject slots execute in the GUI thread; avoid cross-thread lambdas.

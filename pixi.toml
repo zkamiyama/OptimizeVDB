@@ -43,6 +43,19 @@ numpy = ">=1.26,<3"
 [feature.gui.tasks]
 gui = "python -m optimizevdb.gui"
 
+[feature.package.dependencies]
+pyinstaller = ">=6,<7"
+
+[feature.package.target.linux-64.dependencies]
+patchelf = "*"
+
+[feature.package.target.win-64.dependencies]
+nsis = "*"
+
+[feature.package.tasks]
+package = { cmd = "python -m scripts.package", depends-on = ["build"] }
+
 [environments]
 native = ["native"]
 desktop = ["native", "gui"]
+package = ["native", "gui", "package"]
