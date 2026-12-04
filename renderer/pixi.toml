@@ -1,0 +1,35 @@
+[workspace]
+name = "optimizevdb-renderer"
+channels = ["conda-forge"]
+platforms = ["linux-64", "win-64", "osx-arm64", "osx-64"]
+
+[dependencies]
+python = "3.12.*"
+cmake = ">=3.24,<5"
+ninja = "*"
+git = "*"
+openvdb = "13.0.*"
+nanovdb = "*"
+openimageio = "*"
+openexr = "*"
+opencolorio = "*"
+pugixml = "*"
+libboost-devel = "*"
+tbb-devel = "*"
+blosc = "*"
+zlib = "*"
+zstd = "*"
+nlohmann_json = "*"
+
+[target.linux-64.dependencies]
+cxx-compiler = "*"
+
+[target.osx-arm64.dependencies]
+cxx-compiler = "*"
+sse2neon = "*"
+
+[target.osx-64.dependencies]
+cxx-compiler = "*"
+
+[tasks]
+build = "python build.py"

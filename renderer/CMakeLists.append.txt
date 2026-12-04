@@ -1,0 +1,9 @@
+
+# OptimizeVDB standalone volume worker, added to the pinned Cycles app directory.
+find_package(nlohmann_json CONFIG REQUIRED)
+add_executable(optimizevdb-render-worker optimizevdb_render_worker.cpp)
+target_link_libraries(optimizevdb-render-worker PRIVATE ${LIB} nlohmann_json::nlohmann_json)
+if(CYCLES_STANDALONE_REPOSITORY)
+  cycles_install_libraries(optimizevdb-render-worker)
+endif()
+install(TARGETS optimizevdb-render-worker DESTINATION ${app_install_dir})

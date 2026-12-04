@@ -1,0 +1,13 @@
+# Standalone Cycles integration (experimental)
+
+The pinned upstream Cycles repository is compiled separately using the renderer Pixi manifest. No Blender executable is used. The small C++ adapter reads a named FloatGrid from OpenVDB, attaches a 32-bit NanoVDB volume attribute to a Cycles Volume, constructs a shared camera / environment / Principled Volume graph, and writes a top-down scene-linear RGBA buffer. The default loader's additional FP16 conversion is explicitly disabled.
+
+Build: `pixi run --manifest-path renderer/pixi.toml build`. The CPU worker lives at `build/renderer-CPU/optimizevdb-render-worker[.exe]`. On Windows run in an x64 MSVC Developer shell. Backend builds accept `--backends CPU CUDA OPTIX HIP ONEAPI METAL` (only list the supported target subset); SDK availability and compiler compatibility are not assumed. Set OPTIMIZEVDB_RENDERER to select a specific worker. Each build has a separate install folder. GPU SDK environments must not contaminate ordinary optimizer CI.
+
+The render protocol has devices, bounds, and render commands. The renderer reports compiled backends, detected device IDs and driver requirements separately. A render success is the actual usability gate. Manual selections never fall back. Auto ranks detected devices; failures are surfaced.
+
+The first progressive implementation uses disjoint sample subsets and weighted accumulation, with two child processes in parallel or serial mode when memory is limited. It preserves matched samples and seed but pays startup/volume upload costs per chunk. Persistent Cycles Sessions with sample-count-tagged snapshots are the next performance gate. UI motion changes invalidate the old result; cancellation kills worker processes. There is no out-of-core promise.
+
+Density is a selected FloatGrid; optional blackbody uses a selected temperature FloatGrid. Arbitrary vector color, heterogeneous transforms and custom shaders remain future work. Linear difference is independent of sRGB display. Real EmberGen caches, DCC appearance match, GPU backend support and build success must be tested before claiming production readiness.
+
+Upstream primary source: https://github.com/blender/cycles/tree/6ea3d9bcd81a24e880f3b0cb71863cc8077c3288/src
