@@ -34,3 +34,7 @@ Use a public OpenUSD host with upstream hdCycles. Two persistent Hydra/Cycles se
 - GridBase half storage: https://www.openvdb.org/documentation/doxygen/classopenvdb_1_1v13__2_1_1GridBase.html
 - Conda-forge recipe: https://github.com/conda-forge/openvdb-feedstock/tree/main/recipe
 - Pixi CI: https://pixi.prefix.dev/latest/integration/ci/github_actions/
+
+### Linux installer dependency contract
+
+The Ubuntu 24.04 DEB is produced from a relocated payload, not a Pixi environment. Scan every dynamic ELF (including Qt and USD plugins) with Debian's dpkg-shlibdeps in separate private app/native/renderer groups; record the calculated Depends in the report. Missing library metadata or ambiguous library providers is a hard error. The disposable Linux CI builder may opt in to APT/apt-file installation of missing scanner prerequisites; local builds never install them implicitly. Keep explicitly known dynamic GLVND/Qt platform dependencies as system packages. Do not bundle OS GPU drivers. The Linux installer gate installs the actual DEB via APT in ubuntu:24.04 without host library mounts, then runs CLI optimization, comparison, real CPU render, source hash verification and GUI startup as a non-root user. The headless gate does not certify Wayland/X11 desktop or GPU compatibility. Windows/macOS retain their native installer tests.

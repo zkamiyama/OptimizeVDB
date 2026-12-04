@@ -209,13 +209,13 @@ def stage(renderer_dir,renderer_prefix):
             (notices/f"{label}-dependencies.json").write_text(json.dumps(records,indent=2),encoding="utf-8")
     return app
 
-def linux_package(app):
+def linux_package(app, *, resolve_build_deps=False):
     arch={"x86_64":"amd64","aarch64":"arm64"}.get(platform.machine())
     if not arch:
         raise RuntimeError("Unsupported Linux architecture")
     output=DIST/f"OptimizeVDB-{VERSION}-{arch}.deb"
     with tempfile.TemporaryDirectory(prefix="ovdb-deb-") as tmp:
-        root=Path(tmp)
+        root=Path(tmp)/"debian/optimizevdb"
         payload=root/"opt/optimizevdb"
         payload.parent.mkdir(parents=True)
         shutil.copytree(app,payload,symlinks=True)
@@ -228,10 +228,13 @@ def linux_package(app):
         cli.write_text('#!/bin/sh\nexec /opt/optimizevdb/OptimizeVDB-cli "$@"\n',encoding="utf-8")
         cli.chmod(0o755)
         control=root/"DEBIAN"; control.mkdir()
+        from scripts.deb_dependencies import dependency_list
+        depends=dependency_list(root,resolve_build_deps=resolve_build_deps)
+        print("Debian runtime Depends: "+depends,flush=True)
         (control/"control").write_text(
             f"Package: optimizevdb\nVersion: {VERSION}\nArchitecture: {arch}\n"
             "Maintainer: OptimizeVDB contributors\n"
-            "Depends: libc6 (>= 2.39), libgl1, libegl1, libxkbcommon-x11-0, libxcb-cursor0, libxcb-xinerama0\n"
+            f"Depends: {depends}\n"
             "Section: graphics\nPriority: optional\n"
             "Description: Experimental OpenVDB optimizer and Cycles comparison tool\n",encoding="utf-8")
         run("dpkg-deb","--root-owner-group","--build",root,output)
@@ -311,25 +314,43 @@ def smoke_installer(installer):
                 raise RuntimeError("Cannot locate expanded macOS payload")
             smoke(candidates[0])
     else:
-        with tempfile.TemporaryDirectory(prefix="ovdb-deb-expand-") as tmp:
-            run("dpkg-deb","-x",installer,tmp)
-            smoke(Path(tmp)/"opt/optimizevdb")
+        # No Pixi prefix, host driver libraries, or source tree in the container.
+        # APT must resolve Depends before the real installed payload is tested.
+        run("docker","run","--rm",
+            "--mount",f"type=bind,source={installer.resolve()},target=/tmp/optimizevdb.deb,readonly",
+            "--mount",f"type=bind,source={ROOT/'packaging/linux_smoke.sh'},target=/tmp/ovdb-smoke.sh,readonly",
+            "ubuntu:24.04","bash","-ec",
+            "apt-get update -qq; apt-get install -y --no-install-recommends /tmp/optimizevdb.deb; "
+            "apt-get check; runuser -u nobody -- env -i PATH=/usr/bin:/bin HOME=/tmp "
+            "LANG=C.UTF-8 bash /tmp/ovdb-smoke.sh",
+            env=clean_runtime_env())
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--renderer-dir",type=Path,default=ROOT/"build/renderer-CPU")
     p.add_argument("--renderer-prefix",type=Path,default=ROOT/"renderer/.pixi/envs/default")
     p.add_argument("--installer-smoke",action="store_true")
+    p.add_argument("--resolve-linux-build-deps",action="store_true",
+                   help="Opt in to APT installation of scanner prerequisites on a disposable Linux builder")
     a=p.parse_args()
+    if a.resolve_linux_build_deps and not sys.platform.startswith("linux"):
+        p.error("--resolve-linux-build-deps requires Linux")
     app=stage(a.renderer_dir.resolve(),a.renderer_prefix.resolve())
-    smoke(app)
-    installer=windows_package(app) if os.name=="nt" else mac_package(app) if MAC else linux_package(app)
+    if sys.platform.startswith("linux"):
+        installer=linux_package(app,resolve_build_deps=a.resolve_linux_build_deps)
+        smoke(app)
+    else:
+        smoke(app)
+        installer=windows_package(app) if os.name=="nt" else mac_package(app)
     if a.installer_smoke:
         smoke_installer(installer)
     report={"installer":installer.name,"bytes":installer.stat().st_size,
             "sha256":digest(installer),"platform":platform.platform(),
             "staged_smoke":"passed","installer_smoke":"passed" if a.installer_smoke else "not run",
             "signed":False,"published":False}
+    if sys.platform.startswith("linux"):
+        report["deb_depends"]=run("dpkg-deb","-f",installer,"Depends",capture=True).stdout.strip()
+        report["installer_smoke_environment"]="ubuntu:24.04 (APT, clean container)" if a.installer_smoke else None
     (DIST/"package-report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report))
 

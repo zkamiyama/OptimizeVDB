@@ -1,9 +1,9 @@
 name: Standalone Cycles CPU proof
 on:
   push:
-    paths: ['renderer/**', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
+    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/deb_dependencies.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
   pull_request:
-    paths: ['renderer/**', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
+    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/deb_dependencies.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
   workflow_dispatch:
 
 permissions:

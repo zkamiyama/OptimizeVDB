@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
+# CMake 4.2+ normalizes mixed Windows separators before POST_EXCLUDE_REGEXES.
+# System DLLs and their API-set contracts must not enter the private closure.
+if(POLICY CMP0207)
+  cmake_policy(SET CMP0207 NEW)
+endif()
 if(CMAKE_HOST_WIN32)
   set(CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM windows+pe)
   set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL dumpbin)

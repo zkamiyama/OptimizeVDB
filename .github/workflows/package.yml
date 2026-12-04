@@ -1,7 +1,7 @@
 name: Development installer smoke
 on:
   push:
-    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['packaging/**', 'scripts/package.py', 'scripts/deb_dependencies.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,11 +26,11 @@ jobs:
         with:
           run-install: false
           cache: false
-      - name: Install native crash debugger (Linux)
+      - name: Install native crash debugger and Debian packaging tools (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gdb
+          sudo apt-get install -y --no-install-recommends gdb dpkg-dev binutils apt-file
           gdb --version
       - name: Build pinned OpenUSD and hdCycles CPU renderer
         env:
@@ -44,7 +44,13 @@ jobs:
           OPTIMIZEVDB_CI_BACKTRACE: "1"
         run: pixi run -e package python -m scripts.render_smoke
       - name: Build and smoke-test native installer (reuse compiled workers)
-        run: pixi run -e package python -m scripts.package --installer-smoke
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            pixi run -e package python -m scripts.package --installer-smoke --resolve-linux-build-deps
+          else
+            pixi run -e package python -m scripts.package --installer-smoke
+          fi
       # Public repository: no executable payload upload before licensing review.
       - uses: actions/upload-artifact@v4
         with:
