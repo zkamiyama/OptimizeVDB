@@ -167,6 +167,11 @@ def stage_worker(executable,prefix,destination,resources=None):
             raise RuntimeError("hdCycles plugin binary missing from staging input")
     if os.name=="nt":
         from scripts.windows_dependencies import resolve_dependencies
+        if resources is not None:
+            from scripts.vc_runtime import normalize_vc_runtime
+            report=normalize_vc_runtime(destination,prefix)
+            (destination/"package-vc-runtime-report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+            print("Packaged renderer VC runtime: "+json.dumps(report),flush=True)
         system32=Path(os.environ["SystemRoot"])/"System32"
         private,system=resolve_dependencies(destination/executable.name,destination,prefix,system32)
         for name,libpath in sorted(private.items()):
@@ -203,6 +208,10 @@ def stage(renderer_dir,renderer_prefix):
                  app/"renderer",resources=renderer_dir)
     notices=app/"notices"
     notices.mkdir()
+    for filename in ("build-vc-runtime-report.json","package-vc-runtime-report.json"):
+        report=app/"renderer"/filename
+        if report.is_file():
+            shutil.copy2(report,notices/filename)
     for filename in ("LICENSE","LICENSE.txt","COPYING","NOTICE"):
         f=ROOT/"build/cycles-src"/filename
         if f.is_file():

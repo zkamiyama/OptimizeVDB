@@ -1,5 +1,6 @@
 """Build pinned hdCycles and an OpenUSD-only headless renderer host."""
 import argparse
+import json
 import os
 import platform
 from pathlib import Path
@@ -100,6 +101,15 @@ def build(backends, jobs, extra):
     run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","hdCycles","--parallel",str(jobs))
     run("cmake","--build",build_dir,"--parallel",str(jobs))
     run("cmake","--install",build_dir)
+    if os.name == "nt":
+        # Cycles installs the compiler's redist DLLs independently of Pixi.
+        # Normalize before *any* proof render so the tested runtime is also
+        # the runtime later used by the relocated installer.
+        sys.path.insert(0, str(ROOT))
+        from scripts.vc_runtime import normalize_vc_runtime
+        report = normalize_vc_runtime(dest, Path(sys.prefix))
+        (dest / "build-vc-runtime-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print("Normalized renderer VC runtime: " + json.dumps(report), flush=True)
     if not list((dest / "hydra").rglob("plugInfo.json")):
         raise RuntimeError("Missing installed hdCycles plugin resources")
     print(f"Renderer install: {dest}")

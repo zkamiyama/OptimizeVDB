@@ -25,6 +25,10 @@ zlib = "*"
 zstd = "*"
 nlohmann_json = "*"
 
+[target.win-64.dependencies]
+vc14_runtime = ">=14.44,<15"
+pefile = "*"
+
 [target.linux-64.dependencies]
 cxx-compiler = "*"
 

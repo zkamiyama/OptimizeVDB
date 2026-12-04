@@ -97,7 +97,8 @@ def resolve_dependencies(executable, staged, prefix, system32, *,
                 continue
             if name in chosen or name in os_imports:
                 continue
-            candidates = list(dict.fromkeys(private.get(name, [])))
+            # Windows 10/11 supply UCRT; do not deploy an SDK/prefix copy.
+            candidates = [] if name == "ucrtbase.dll" else list(dict.fromkeys(private.get(name, [])))
             if candidates:
                 if len(candidates) > 1:
                     hashes = {digest(p) for p in candidates}
