@@ -51,6 +51,7 @@ patchelf = "*"
 
 [feature.package.target.win-64.dependencies]
 nsis = "*"
+pefile = "*"
 
 [feature.package.tasks]
 package = { cmd = "python -m scripts.package", depends-on = ["build"] }

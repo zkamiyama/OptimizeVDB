@@ -36,6 +36,11 @@ def clean_runtime_env(directory=None):
         env.pop(key,None)
     env["PATH"]=os.pathsep.join(p for p in env.get("PATH","").split(os.pathsep)
                                 if ".pixi" not in p.lower() and "conda" not in p.lower())
+    if os.name=="nt":
+        # Test installed workers without fallback to Git, CUDA, other DCCs,
+        # Visual Studio, or third-party DLLs on the runner's PATH.
+        system=Path(env["SystemRoot"])
+        env["PATH"]=os.pathsep.join(map(str,(system/"System32",system)))
     if directory is not None:
         env["PATH"]=str(directory)+os.pathsep+env["PATH"]
     env["QT_QPA_PLATFORM"]="offscreen"
@@ -160,13 +165,20 @@ def stage_worker(executable,prefix,destination,resources=None):
                 plugin_libraries.add(library)
         if not any("hdCycles" in lib.name for lib in plugin_libraries):
             raise RuntimeError("hdCycles plugin binary missing from staging input")
+    if os.name=="nt":
+        from scripts.windows_dependencies import resolve_dependencies
+        system32=Path(os.environ["SystemRoot"])/"System32"
+        private,system=resolve_dependencies(destination/executable.name,destination,prefix,system32)
+        for name,libpath in sorted(private.items()):
+            copy_unique(libpath,destination/libpath.name)
+            print(f"Private DLL {name}: {libpath}",flush=True)
+        print("Windows system imports: "+", ".join(sorted(system)),flush=True)
+        return
     with tempfile.TemporaryDirectory(prefix="ovdb-deps-") as tmp:
         out=Path(tmp)/"deps.txt"
         env=os.environ.copy()
-        lib=prefix/("Library/bin" if os.name=="nt" else "lib")
-        if os.name=="nt":
-            env["PATH"]=os.pathsep.join([str(lib),str(prefix),env.get("PATH","")])
-        elif MAC:
+        lib=prefix/"lib"
+        if MAC:
             env["DYLD_FALLBACK_LIBRARY_PATH"]=str(lib)
         else:
             env["LD_LIBRARY_PATH"]=str(lib)
