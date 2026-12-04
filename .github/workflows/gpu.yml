@@ -34,8 +34,8 @@ jobs:
         env:
           BACKEND: ${{ inputs.backend }}
         run: |
-          if [[ "$BACKEND" == CUDA ]]; then
-            pixi run --manifest-path renderer/pixi.toml -e cuda build --backends CPU CUDA
+          if [[ "$BACKEND" == CUDA || "$BACKEND" == OPTIX ]]; then
+            pixi run --manifest-path renderer/pixi.toml -e cuda build --backends CPU "$BACKEND"
           else
             pixi run --manifest-path renderer/pixi.toml build --backends CPU "$BACKEND"
           fi

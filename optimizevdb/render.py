@@ -11,7 +11,6 @@ import shutil
 import signal
 import sys
 import tempfile
-import time
 from queue import Queue, Empty
 from threading import Event
 

@@ -13,7 +13,7 @@
 | Linux x64 | deb | /opt/optimizevdb; desktop entry and /usr/bin/optimizevdb |
 | macOS | pkg | /Applications/OptimizeVDB.app |
 
-The package uses PyInstaller onedir, a windowed GUI and a console CLI sharing the same Python/Qt payload, plus separate native worker and renderer runtime dependency closures. There is no per-launch self-extraction. GPU SDKs and compilers are not bundled. The installer is explicitly unsigned; macOS local ad-hoc signatures are not notarization.
+The package uses PyInstaller onedir, a windowed GUI and a console CLI sharing the same Python/Qt payload, plus separate native worker and renderer runtime dependency closures. The renderer also includes hdCycles and USD plugin manifests/resources and their dynamically loaded libraries; the installer smoke must prove discovery after relocation. There is no per-launch self-extraction. GPU SDKs and compilers are not bundled. The installer is explicitly unsigned; macOS local ad-hoc signatures are not notarization.
 
 ## GPU matrix
 
@@ -30,10 +30,10 @@ The GPU workflow requires an already provisioned runner labeled self-hosted, opt
 
 ## Release gate
 
-The GitHub repository is public. Do not upload installer payloads, GPU SDKs, or create public GitHub releases until the owner selects the project license and reviews bundled Qt/PyInstaller/Cycles/OpenVDB and transitive license obligations. Dependency JSON and lock files are evidence for review, not a finished SBOM or redistribution clearance. CPU package CI uploads only reports/dependency metadata. Signing and macOS notarization require owner-provided credentials and approval. No signing keys are requested or created.
+The GitHub repository is public. Do not upload installer payloads, GPU SDKs, or create public GitHub releases until the owner selects the project license and reviews bundled Qt/PyInstaller/OpenUSD/Cycles/OpenVDB and transitive license obligations. Dependency JSON and lock files are evidence for review, not a finished SBOM or redistribution clearance. CPU package CI uploads only reports/dependency metadata. Signing and macOS notarization require owner-provided credentials and approval. No signing keys are requested or created.
 
 Real EmberGen cache benchmarks, supported DCC versions, actual clean-machine installation and hardware tests are mandatory before stable distribution.
 
 ## CI cost control
 
-Normal optimizer changes run the short core/GUI CI. The longer Cycles CPU workflow runs for renderer-source/protocol changes. The installer workflow runs for packaging, pinned renderer dependency and package-manifest changes or manual dispatch; it builds the renderer once per OS and reuses the native build for render and packaged-app smoke. Long workflow jobs finish their running revision rather than being killed at every push. Before release, dispatch the installer workflow on the exact candidate revision (a passing older SHA is not sufficient).
+Normal optimizer changes run the short core/GUI CI. The longer Hydra CPU workflow runs for renderer-source/protocol changes. The installer workflow runs for packaging, pinned renderer dependency and package-manifest changes or manual dispatch; it builds the renderer once per OS and reuses the native build for render and packaged-app smoke. Long workflow jobs finish their running revision rather than being killed at every push. Before release, dispatch the installer workflow on the exact candidate revision (a passing older SHA is not sufficient).

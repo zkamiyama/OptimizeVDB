@@ -12,7 +12,8 @@ endif()
 get_filename_component(worker_dir "${WORKER}" DIRECTORY)
 file(GET_RUNTIME_DEPENDENCIES
   EXECUTABLES "${WORKER}"
-  DIRECTORIES "${worker_dir}" "${PREFIX}/lib" "${PREFIX}/bin" "${PREFIX}/Library/bin"
+  LIBRARIES ${LIBRARIES}
+  DIRECTORIES "${worker_dir}" "${PREFIX}/lib" "${PREFIX}/bin" "${PREFIX}/Library/bin" "${PREFIX}" "${worker_dir}/hydra"
   RESOLVED_DEPENDENCIES_VAR resolved
   UNRESOLVED_DEPENDENCIES_VAR missing
   CONFLICTING_DEPENDENCIES_PREFIX conflicts

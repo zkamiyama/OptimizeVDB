@@ -1,7 +1,7 @@
 name: Development installer smoke
 on:
   push:
-    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml']
+    paths: ['packaging/**', 'scripts/package.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gdb
           gdb --version
-      - name: Build pinned Cycles CPU renderer
+      - name: Build pinned OpenUSD and hdCycles CPU renderer
         env:
           OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS: "1"
         run: pixi run --manifest-path renderer/pixi.toml build

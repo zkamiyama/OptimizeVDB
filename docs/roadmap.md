@@ -5,8 +5,8 @@
 | 0 | Bootstrap native core, CLI, Pixi, CI | Synthetic roundtrip; source intact; lossless/half values, metadata, types, transforms, collision and failure tests |
 | 1 | PySide6 optimizer GUI, sequence jobs | Same service as CLI; progress/cancel; multiple files; per-grid options; no UI blocking |
 | 2 | Performance and fidelity | EmberGen representative caches; bytes, time, peak RAM, max/mean error; compare compression, pruning and half policies; Blender/UE import tests |
-| 3 | Standalone Cycles proof of concept | CPU renders actual VDB; matching scene and device discovery; explicit backend status |
-| 4 | Progressive A/B UI | Synchronized view, wipe and linear difference; matched samples; cancel obsolete tasks |
+| 3 | Headless OpenUSD / hdCycles proof of concept | CPU renders actual VDB; matching scene and device discovery; explicit backend status |
+| 4 | Progressive A/B UI | Synchronized view, wipe and linear difference; independent progressive buffers; final equal sample budget; cancel obsolete tasks |
 | 5 | GPU matrices and distribution | CPU/CUDA/OptiX/HIP/oneAPI/Metal tested on supported real hardware; native installers, clean-machine smoke tests, SBOM/licenses/signing |
 
 Open decisions: public distribution license and Cycles/Qt redistribution obligations (do not add a project license or distribute binaries before owner decision); real target DCC versions and representative nonconfidential cache corpus; signing/notarization only when packaging is ready. Default fidelity stays conservative unless measurements support changing it.
@@ -18,6 +18,6 @@ CI is not an autonomous coding agent. PR review, CI failure diagnosis and fixes 
 All six phases have code or workflow coverage on the development branch. This is not a claim that all acceptance gates passed.
 
 - Phase 0–2: native and desktop synthetic CI; per-grid selection and frame concurrency implemented; real DCC corpus remains acceptance work.
-- Phase 3: standalone Cycles adapter and CPU smoke matrix; build/device verification required.
-- Phase 4: matched progressive sample subsets, synchronized orbit/zoom, split/wipe/linear difference; persistent sessions and performance measurements remain open.
+- Phase 3: Hydra host and upstream hdCycles plugin; CPU smoke matrix, build and render verification required.
+- Phase 4: independent progressive A/B framebuffers, synchronized orbit/zoom, split/wipe/linear difference; one persistent session per side per generation. Runtime performance measurements remain open.
 - Phase 5: package staging, OS-native installers, relocated payload smoke and manual real-GPU workflow. No installer release, signing, notarization, actual GPU validation or legal clearance yet.

@@ -31,7 +31,8 @@ def clean_runtime_env(directory=None):
     for key in ("LD_LIBRARY_PATH","LD_LIBRARY_PATH_ORIG","DYLD_LIBRARY_PATH",
                 "DYLD_FALLBACK_LIBRARY_PATH","PYTHONPATH","PYTHONHOME",
                 "OPTIMIZEVDB_WORKER","OPTIMIZEVDB_RENDERER","OPTIMIZEVDB_RENDERER_PREFIX",
-                "QT_PLUGIN_PATH","QML2_IMPORT_PATH"):
+                "QT_PLUGIN_PATH","QML2_IMPORT_PATH","PXR_PLUGINPATH_NAME","CYCLES_DEVICE",
+                "OPTIMIZEVDB_RENDER_THREADS"):
         env.pop(key,None)
     env["PATH"]=os.pathsep.join(p for p in env.get("PATH","").split(os.pathsep)
                                 if ".pixi" not in p.lower() and "conda" not in p.lower())
@@ -58,7 +59,7 @@ def is_binary(path):
 def relocate(folder):
     if os.name=="nt":
         return
-    for f in sorted(folder.iterdir()):
+    for f in sorted(folder.rglob("*")):
         if not is_binary(f):
             continue
         if MAC:
@@ -72,12 +73,65 @@ def relocate(folder):
                     continue
                 if not (folder/basename).is_file():
                     raise RuntimeError(f"Cannot relocate {f.name}: {old}")
-                run("install_name_tool","-change",old,"@loader_path/"+basename,f)
+                rel=(Path(os.path.relpath(folder,f.parent))/basename).as_posix()
+                run("install_name_tool","-change",old,"@loader_path/"+rel,f)
             if f.suffix==".dylib":
                 run("install_name_tool","-id","@loader_path/"+f.name,f)
             run("codesign","--force","--sign","-",f)
         else:
-            run("patchelf","--set-rpath","$ORIGIN",f)
+            rel=Path(os.path.relpath(folder,f.parent)).as_posix()
+            run("patchelf","--set-rpath","$ORIGIN" if rel=="." else "$ORIGIN/"+rel,f)
+
+def stage_usd_plugins(prefix,destination):
+    """Keep plugin resources and copy dynamically loaded USD libraries.
+
+    Runtime dependency scanning of the executable alone cannot discover
+    libraries loaded by PlugRegistry at runtime.
+    """
+    roots=[]
+    for base in (prefix,prefix/"Library"):
+        for relative in ("lib/usd","plugin/usd"):
+            directory=(base/relative).resolve()
+            if directory.is_dir() and directory not in roots:
+                roots.append(directory)
+    if not roots:
+        raise RuntimeError("No OpenUSD plugin resources in renderer Pixi environment")
+    dest=destination/"usd-resources"
+    dest.mkdir()
+    includes=[]
+    libraries=set()
+    for index,root in enumerate(roots):
+        copied=dest/str(index)
+        shutil.copytree(root,copied,symlinks=False)
+        if (copied/"plugInfo.json").is_file():
+            includes.append(f"{index}/plugInfo.json")
+        else:
+            includes.append(f"{index}/*/resources/")
+        for old in root.rglob("plugInfo.json"):
+            new=copied/old.relative_to(root)
+            data=json.loads(old.read_text(encoding="utf-8"))
+            changed=False
+            for plugin in data.get("Plugins",[]):
+                if plugin.get("Type")!="library" or not plugin.get("LibraryPath"):
+                    continue
+                original_root=(old.parent/plugin.get("Root",".")).resolve()
+                installed_root=(new.parent/plugin.get("Root",".")).resolve()
+                library=(original_root/plugin["LibraryPath"]).resolve()
+                if not library.is_file():
+                    name=Path(plugin["LibraryPath"]).name
+                    candidates=[prefix/"lib"/name,prefix/"Library/bin"/name,
+                                prefix/"Library/lib"/name,prefix/"bin"/name]
+                    library=next((x for x in candidates if x.is_file()),None)
+                    if library is None:
+                        raise RuntimeError(f"USD plugin library missing: {old}: {name}")
+                libraries.add(library)
+                copy_unique(library,destination/library.name)
+                plugin["LibraryPath"]=Path(os.path.relpath(destination/library.name,installed_root)).as_posix()
+                changed=True
+            if changed:
+                new.write_text(json.dumps(data,indent=2),encoding="utf-8")
+    (dest/"plugInfo.json").write_text(json.dumps({"Includes":includes},indent=2),encoding="utf-8")
+    return libraries
 
 def stage_worker(executable,prefix,destination,resources=None):
     if not executable.is_file():
@@ -93,17 +147,26 @@ def stage_worker(executable,prefix,destination,resources=None):
             elif src.is_file():
                 copy_unique(src,dst)
     copy_unique(executable,destination/executable.name)
+    plugin_libraries=set()
+    if resources is not None:
+        plugin_libraries.update(stage_usd_plugins(prefix,destination))
+        for library in (resources/"hydra").rglob("*"):
+            if library.is_file() and library.suffix.lower() in {".so",".dll",".dylib"}:
+                plugin_libraries.add(library)
+        if not any("hdCycles" in lib.name for lib in plugin_libraries):
+            raise RuntimeError("hdCycles plugin binary missing from staging input")
     with tempfile.TemporaryDirectory(prefix="ovdb-deps-") as tmp:
         out=Path(tmp)/"deps.txt"
         env=os.environ.copy()
         lib=prefix/("Library/bin" if os.name=="nt" else "lib")
         if os.name=="nt":
-            env["PATH"]=str(lib)+os.pathsep+env.get("PATH","")
+            env["PATH"]=os.pathsep.join([str(lib),str(prefix),env.get("PATH","")])
         elif MAC:
             env["DYLD_FALLBACK_LIBRARY_PATH"]=str(lib)
         else:
             env["LD_LIBRARY_PATH"]=str(lib)
         run("cmake",f"-DWORKER={executable.as_posix()}",f"-DPREFIX={prefix.as_posix()}",
+            "-DLIBRARIES="+";".join(x.as_posix() for x in sorted(plugin_libraries)),
             f"-DOUTPUT={out.as_posix()}","-P",ROOT/"packaging/runtime_deps.cmake",env=env)
         for line in out.read_text(encoding="utf-8").splitlines():
             if line.strip():

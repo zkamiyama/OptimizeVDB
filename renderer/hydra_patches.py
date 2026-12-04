@@ -29,6 +29,7 @@ def delegate(source):
   params.headless = true;
   params.use_auto_tile = false;
   params.background = false;''')
+    source = replace_once(source, '    if (info.meets_driver_requirement) {', '    if (info.meets_driver_requirement && info.has_nanovdb) {')
     source = replace_once(source, '  const Stats &stats = _renderParam->session->stats;', '''  const auto *session = _renderParam->session;
   const Stats &stats = session->stats;''')
     source = replace_once(source, '{"rendererName", VtValue("Cycles")}', '''{"rendererName", VtValue("Cycles")},
@@ -68,8 +69,10 @@ def buffer_header(source):
         '  std::vector<uint8_t> _data;', '  std::mutex _mapMutex;\n  std::vector<uint8_t> _data;')
 
 def buffer_source(source):
+    source = replace_once(source, 'bool /*multiSampled*/)\n{', 'bool /*multiSampled*/)\n{\n  const std::lock_guard<std::mutex> lock(_mapMutex);')
+    source = replace_once(source, 'void HdCyclesRenderBuffer::_Deallocate()\n{', 'void HdCyclesRenderBuffer::_Deallocate()\n{\n  const std::lock_guard<std::mutex> lock(_mapMutex);')
     source = replace_once(source, 'void *HdCyclesRenderBuffer::Map()\n{', 'void *HdCyclesRenderBuffer::Map()\n{\n  _mapMutex.lock();')
-    source = replace_once(source, '  if (!_resource.IsEmpty()) {\n    return nullptr;', '  if (!_resource.IsEmpty()) {\n    _mapMutex.unlock();\n    return nullptr;')
+    source = replace_once(source, '  if (!_resource.IsEmpty()) {\n    return nullptr;', '  if (!_resource.IsEmpty() || _dataSize == 0) {\n    _mapMutex.unlock();\n    return nullptr;')
     source = replace_once(source, '  --_mapped;', '  --_mapped;\n  _mapMutex.unlock();')
     return source
 
