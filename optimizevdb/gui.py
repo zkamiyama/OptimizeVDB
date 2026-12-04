@@ -8,9 +8,10 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFileDialog, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QComboBox, QLineEdit, QTableWidget, QTableWidgetItem,
     QProgressBar, QHeaderView, QMessageBox, QPlainTextEdit, QTabWidget,
+    QSpinBox, QDialog, QListWidget, QListWidgetItem, QDialogButtonBox,
 )
 
-from .service import plan, run_jobs, worker_path, Cancelled
+from .service import plan, run_jobs, worker_path, Cancelled, invoke
 from .compare_gui import ComparePage
 
 
@@ -18,21 +19,36 @@ class JobRunner(QObject):
     progress = Signal(int, int, object)
     finished = Signal(str)
 
-    def __init__(self, jobs, worker, precision, compression, cancel):
+    def __init__(self, jobs, worker, precision, compression, cancel, half_grids, parallelism):
         super().__init__()
         self.jobs, self.worker = jobs, worker
         self.precision, self.compression, self.cancel = precision, compression, cancel
+        self.half_grids,self.parallelism=half_grids,parallelism
 
     @Slot()
     def run(self):
         try:
             run_jobs(self.jobs, self.worker, self.precision, self.compression,
-                     self.cancel, self.progress.emit)
+                     self.cancel, self.progress.emit,self.half_grids,self.parallelism)
             self.finished.emit("Completed")
         except Cancelled:
             self.finished.emit("Cancelled — completed files retained")
         except Exception as error:
             self.finished.emit(f"Failed: {error}")
+
+
+class Inspector(QThread):
+    result=Signal(object)
+    failure=Signal(str)
+    def __init__(self,source,worker,parent):
+        super().__init__(parent)
+        self.source,self.worker=source,worker
+        self.cancel=Event()
+    def run(self):
+        try:
+            self.result.emit(invoke(self.worker,"inspect",self.source,cancel=self.cancel))
+        except Exception as error:
+            self.failure.emit(str(error))
 
 
 class Window(QMainWindow):
@@ -43,6 +59,8 @@ class Window(QMainWindow):
         self.inputs = []
         self.thread = None
         self.cancel = Event()
+        self.inspector = None
+        self.half_grids = ()
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
         page = QWidget()
@@ -74,8 +92,25 @@ class Window(QMainWindow):
         opts.addWidget(self.precision)
         opts.addWidget(QLabel("Compression"))
         opts.addWidget(self.compression)
+        self.parallelism=QSpinBox()
+        self.parallelism.setRange(1,32)
+        self.parallelism.setValue(1)
+        self.parallelism.setToolTip("Parallel frames use more RAM. Start with one worker.")
+        opts.addWidget(QLabel("Frame workers"))
+        opts.addWidget(self.parallelism)
         opts.addStretch()
         layout.addLayout(opts)
+        gridbar=QHBoxLayout()
+        self.select_grids=QPushButton("Inspect / select half grids…")
+        self.select_grids.clicked.connect(self.inspect_grids)
+        self.reset_grids=QPushButton("All eligible")
+        self.reset_grids.clicked.connect(self.reset_half_grids)
+        self.grid_label=QLabel("Half conversion: all eligible float grids")
+        self.grid_label.setWordWrap(True)
+        gridbar.addWidget(self.select_grids)
+        gridbar.addWidget(self.reset_grids)
+        gridbar.addWidget(self.grid_label,1)
+        layout.addLayout(gridbar)
         out = QHBoxLayout()
         self.output = QLineEdit()
         self.output.setPlaceholderText("Default: Optimized/ alongside each source")
@@ -104,7 +139,73 @@ class Window(QMainWindow):
         self.compare = ComparePage()
         self.tabs.addTab(self.compare, "Compare / Render")
         self.controls = [self.add_files, self.add_folder, self.clear, self.precision,
-                         self.compression, self.output, self.browse, self.start]
+                         self.compression, self.output, self.browse, self.start, self.parallelism,
+                         self.select_grids,self.reset_grids]
+
+    def reset_half_grids(self):
+        self.half_grids=()
+        self.grid_label.setText("Half conversion: all eligible float grids")
+
+    def inspect_grids(self):
+        if self.inspector is not None or not self.inputs:
+            return
+        row=self.table.currentRow()
+        source=self.inputs[row if row>=0 else 0]
+        try:
+            worker=worker_path()
+        except Exception as error:
+            QMessageBox.warning(self,"Cannot inspect",str(error))
+            return
+        self.inspector=Inspector(source,worker,self)
+        self.inspector.result.connect(self.show_grid_selector)
+        self.inspector.failure.connect(lambda message:self.log.appendPlainText("Inspect: "+message))
+        self.inspector.finished.connect(self.inspection_finished)
+        self.start.setEnabled(False)
+        self.select_grids.setEnabled(False)
+        self.inspector.start()
+
+    @Slot(object)
+    def show_grid_selector(self,data):
+        dlg=QDialog(self)
+        dlg.setWindowTitle("Grid inspection and half selection")
+        layout=QVBoxLayout(dlg)
+        layout.addWidget(QLabel("Checked eligible grids will use half storage when Half mode is selected."))
+        gridlist=QListWidget()
+        for g in data["grids"]:
+            text=f'{g["name"]} · {g["type"]} · {g["active_voxels"]:,} active voxels'
+            item=QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole,g["name"])
+            if g.get("half_eligible"):
+                item.setFlags(item.flags()|Qt.ItemFlag.ItemIsUserCheckable)
+                checked=not self.half_grids or g["name"] in self.half_grids
+                item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+            else:
+                item.setFlags(item.flags()&~Qt.ItemFlag.ItemIsUserCheckable)
+            gridlist.addItem(item)
+        layout.addWidget(gridlist)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept); buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.resize(620,350)
+        if dlg.exec()==QDialog.DialogCode.Accepted:
+            selected=tuple(gridlist.item(i).data(Qt.ItemDataRole.UserRole)
+                           for i in range(gridlist.count())
+                           if gridlist.item(i).checkState()==Qt.CheckState.Checked)
+            if selected:
+                self.half_grids=selected
+                self.grid_label.setText("Half conversion: "+", ".join(selected))
+                self.precision.setCurrentText("half")
+            else:
+                self.reset_half_grids()
+                self.precision.setCurrentText("preserve")
+
+    @Slot()
+    def inspection_finished(self):
+        self.inspector.deleteLater()
+        self.inspector=None
+        if self.thread is None:
+            self.start.setEnabled(True)
+            self.select_grids.setEnabled(True)
 
     def choose_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Select VDB files", "", "OpenVDB (*.vdb *.VDB)")
@@ -155,7 +256,9 @@ class Window(QMainWindow):
         self.cancel.clear()
         self.thread = QThread(self)
         self.runner = JobRunner(jobs, worker, self.precision.currentText(),
-                                self.compression.currentText(), self.cancel)
+                                self.compression.currentText(), self.cancel,
+                                self.half_grids if self.precision.currentText()=="half" else (),
+                                self.parallelism.value())
         self.runner.moveToThread(self.thread)
         self.thread.started.connect(self.runner.run)
         self.runner.progress.connect(self.on_progress)
@@ -199,6 +302,10 @@ class Window(QMainWindow):
         self.stop.setEnabled(False)
 
     def closeEvent(self, event):
+        if self.inspector is not None:
+            self.inspector.cancel.set()
+            event.ignore()
+            return
         if self.thread is not None:
             self.request_cancel()
             event.ignore()

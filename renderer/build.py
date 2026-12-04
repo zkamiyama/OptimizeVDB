@@ -21,6 +21,7 @@ def build(backends, jobs, extra):
         run("git", "remote", "add", "origin", "https://github.com/blender/cycles.git", cwd=checkout)
     run("git", "fetch", "--depth", "1", "origin", PIN, cwd=checkout)
     run("git", "checkout", "--detach", "--force", PIN, cwd=checkout)
+    run("git", "restore", "--source", PIN, "--", "src/app/CMakeLists.txt", cwd=checkout)
     run("git", "submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
     app = checkout / "src/app"
     shutil.copy2(HERE / "worker.cpp", app / "optimizevdb_render_worker.cpp")

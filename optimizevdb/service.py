@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Event
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Callable
 import time
 
@@ -130,7 +131,8 @@ def invoke(worker: Path, *args: object, cancel: Event | None = None) -> dict:
 
 
 def optimize(job: Job, worker: Path, precision: str = "preserve",
-             compression: str = "auto", cancel: Event | None = None) -> dict:
+             compression: str = "auto", cancel: Event | None = None,
+             half_grids: tuple[str, ...] = ()) -> dict:
     if job.target.resolve() == job.source.resolve() or job.target.exists() or job.target.is_symlink():
         raise FileExistsError(f"Destination collision: {job.target}")
     job.target.parent.mkdir(parents=True, exist_ok=True)
@@ -138,7 +140,7 @@ def optimize(job: Job, worker: Path, precision: str = "preserve",
         staged = Path(temp) / "output.vdb"
         started = time.perf_counter()
         kwargs = {} if cancel is None else {"cancel": cancel}
-        result = invoke(worker, "rewrite", job.source, staged, precision, compression, **kwargs)
+        result = invoke(worker, "rewrite", job.source, staged, precision, compression, *half_grids, **kwargs)
         if cancel is not None and cancel.is_set():
             raise Cancelled("Cancelled")
         result["elapsed_seconds"] = time.perf_counter() - started
@@ -155,13 +157,26 @@ def optimize(job: Job, worker: Path, precision: str = "preserve",
 
 def run_jobs(jobs: list[Job], worker: Path, precision: str, compression: str,
              cancel: Event | None = None,
-             progress: Callable[[int, int, dict], None] | None = None) -> list[dict]:
-    results = []
-    for index, job in enumerate(jobs):
-        if cancel is not None and cancel.is_set():
-            raise Cancelled("Cancelled")
-        result = optimize(job, worker, precision, compression, cancel)
-        results.append(result)
-        if progress is not None:
-            progress(index + 1, len(jobs), result)
-    return results
+             progress: Callable[[int, int, dict], None] | None = None,
+             half_grids: tuple[str, ...] = (), parallelism: int = 1) -> list[dict]:
+    if not 1 <= parallelism <= 32:
+        raise ValueError("Parallelism must be in 1..32")
+    if half_grids and precision != "half":
+        raise ValueError("Selected grids require half precision")
+    token = cancel if cancel is not None else Event()
+    results: dict[int, dict] = {}
+    with ThreadPoolExecutor(max_workers=parallelism) as pool:
+        futures = {pool.submit(optimize, job, worker, precision, compression, token, half_grids): index
+                   for index, job in enumerate(jobs)}
+        try:
+            for future in as_completed(futures):
+                result = future.result()
+                results[futures[future]] = result
+                if progress is not None:
+                    progress(len(results), len(jobs), result)
+        except BaseException:
+            token.set()
+            for f in futures:
+                f.cancel()
+            raise
+    return [results[i] for i in range(len(jobs))]

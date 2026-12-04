@@ -17,7 +17,7 @@ CI is not an autonomous coding agent. PR review, CI failure diagnosis and fixes 
 
 All six phases have code or workflow coverage on the development branch. This is not a claim that all acceptance gates passed.
 
-- Phase 0–2: native and desktop synthetic CI; per-grid quality controls and real DCC corpus remain acceptance work.
+- Phase 0–2: native and desktop synthetic CI; per-grid selection and frame concurrency implemented; real DCC corpus remains acceptance work.
 - Phase 3: standalone Cycles adapter and CPU smoke matrix; build/device verification required.
 - Phase 4: matched progressive sample subsets, synchronized orbit/zoom, split/wipe/linear difference; persistent sessions and performance measurements remain open.
 - Phase 5: package staging, OS-native installers, relocated payload smoke and manual real-GPU workflow. No installer release, signing, notarization, actual GPU validation or legal clearance yet.

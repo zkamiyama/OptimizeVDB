@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
+#include <set>
 
 namespace ovdb {
 namespace {
@@ -49,7 +50,8 @@ json describe(const Volume& volume) {
         grids.push_back({
             {"name", g->getName()}, {"type", g->type()},
             {"active_voxels", g->activeVoxelCount()},
-            {"save_float_as_half", g->saveFloatAsHalf()}
+            {"save_float_as_half", g->saveFloatAsHalf()},
+            {"half_eligible", g->isType<openvdb::FloatGrid>() || g->isType<openvdb::Vec3SGrid>()}
         });
     }
     return grids;
@@ -96,7 +98,10 @@ nlohmann::json inspect(const fs::path& path) {
     return {{"schema", 1}, {"bytes", fs::file_size(path)}, {"grids", describe(volume)}};
 }
 nlohmann::json rewrite(const fs::path& source, const fs::path& target,
-                       const std::string& precision, const std::string& compression) {
+                       const std::string& precision, const std::string& compression,
+                       const std::vector<std::string>& half_grids) {
+    if (!half_grids.empty() && precision != "half")
+        throw std::runtime_error("Selected half grids require half precision mode");
     if (precision != "preserve" && precision != "half")
         throw std::runtime_error("Unknown precision");
     if (fs::exists(target) || fs::is_symlink(target))
@@ -105,7 +110,16 @@ nlohmann::json rewrite(const fs::path& source, const fs::path& target,
     auto before = fs::file_size(source);
     auto volume = load(source);
     if (precision == "half") {
+        const std::set<std::string> selected(half_grids.begin(),half_grids.end());
+        std::set<std::string> seen;
         for (auto& g : *volume.grids) {
+            if (!selected.empty()) {
+                if (!selected.count(g->getName())) continue;
+                if (!seen.insert(g->getName()).second)
+                    throw std::runtime_error("Ambiguous grid name: "+g->getName());
+                if (!(g->isType<openvdb::FloatGrid>() || g->isType<openvdb::Vec3SGrid>()))
+                    throw std::runtime_error("Grid not eligible for half: "+g->getName());
+            }
             if (g->isType<openvdb::FloatGrid>()) {
                 validateHalf(*openvdb::gridPtrCast<openvdb::FloatGrid>(g));
                 g->setSaveFloatAsHalf(true);
@@ -114,6 +128,8 @@ nlohmann::json rewrite(const fs::path& source, const fs::path& target,
                 g->setSaveFloatAsHalf(true);
             }
         }
+        if (!selected.empty() && selected != seen)
+            throw std::runtime_error("A requested half grid was not found");
     }
     write(target, volume, method);
     return {{"schema", 1}, {"input_bytes", before}, {"output_bytes", fs::file_size(target)},

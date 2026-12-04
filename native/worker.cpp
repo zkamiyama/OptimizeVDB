@@ -16,9 +16,14 @@ int run(int argc, CharT** argv) {
         } else if (argc == 3 && path(argv[1]) == "fixture") {
             ovdb::fixture(path(argv[2]));
             result = {{"schema", 1}};
-        } else if (argc == 6 && path(argv[1]) == "rewrite") {
+        } else if (argc >= 6 && path(argv[1]) == "rewrite") {
+            std::vector<std::string> grids;
+            for (int i=6;i<argc;++i) {
+                auto name=path(argv[i]).u8string();
+                grids.emplace_back(name.begin(),name.end());
+            }
             result = ovdb::rewrite(path(argv[2]), path(argv[3]),
-                                   path(argv[4]).string(), path(argv[5]).string());
+                                   path(argv[4]).string(), path(argv[5]).string(), grids);
         } else {
             throw std::runtime_error("Usage: optimizevdb-worker inspect INPUT | rewrite INPUT OUTPUT PRECISION COMPRESSION");
         }

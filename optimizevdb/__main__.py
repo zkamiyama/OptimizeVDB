@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 
-from .service import invoke, optimize, plan, worker_path
+from .service import invoke, optimize, plan, run_jobs, worker_path
 
 
 def main(argv=None) -> int:
@@ -19,6 +19,8 @@ def main(argv=None) -> int:
     opt.add_argument("inputs", type=Path, nargs="+")
     opt.add_argument("--output-dir", type=Path)
     opt.add_argument("--precision", choices=["preserve", "half"], default="preserve")
+    opt.add_argument("--half-grid", action="append", default=[], help="limit half conversion to named grids; repeat as needed")
+    opt.add_argument("--jobs", type=int, default=1, help="parallel frame workers (1–32; increases RAM use)")
     opt.add_argument("--compression", choices=["auto", "blosc", "zip", "none"], default="auto")
     sub.add_parser("devices", help="list standalone Cycles devices")
     preview = sub.add_parser("render-compare", help="matched progressive Cycles A/B render")
@@ -69,9 +71,9 @@ def main(argv=None) -> int:
         elif args.command == "compare":
             print(json.dumps(invoke(worker, "compare", args.source, args.optimized), ensure_ascii=True))
         else:
-            for job in plan(args.inputs, args.output_dir):
-                print(json.dumps(optimize(job, worker, args.precision, args.compression),
-                                 ensure_ascii=True), flush=True)
+            run_jobs(plan(args.inputs, args.output_dir), worker, args.precision, args.compression,
+                     progress=lambda n,t,r:print(json.dumps(r,ensure_ascii=True),flush=True),
+                     half_grids=tuple(args.half_grid),parallelism=args.jobs)
         return 0
     except (OSError, ValueError, RuntimeError) as e:
         print(f"OptimizeVDB: {e}", file=sys.stderr)
