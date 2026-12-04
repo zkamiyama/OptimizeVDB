@@ -15,3 +15,9 @@ Upstream primary source: https://github.com/blender/cycles/tree/6ea3d9bcd81a24e8
 ### Apple Silicon build
 
 Cycles' SSE2NEON finder expects a directory directly containing sse2neon.h, whereas conda-forge installs the header at include/sse2neon/sse2neon.h. The build driver now sets the native macOS architecture and passes SSE2NEON_INCLUDE_DIR explicitly; it fails early if the header is missing rather than falling through to unsupported x86 SSE compiler flags. Regression tests cover this layout. Reference: https://github.com/conda-forge/sse2neon-feedstock/blob/main/recipe/build.sh and the pinned Cycles src/cmake/Modules/Findsse2neon.cmake.
+
+### Cycles adapter and Windows oneTBB linkage
+
+The pinned Cycles `ccl::array` uses fixed-size allocation or `push_back_slow`, not std::vector::push_back. The two single-shader arrays now allocate one element directly. In Windows CI, Cycles found conda-forge's tbb.lib but MSVC's oneTBB header also injected a pragma for tbb12.lib, which was missing. The build driver adds __TBB_NO_IMPLICIT_LINKAGE=1 before the upstream source subdirectory so every translation unit uses the explicit TBB library discovered by CMake. No fake library aliases or suppression of unresolved symbols. The pinned upstream root is restored before applying the guarded patch. Regression tests cover the build patch and fail if the upstream layout changes.
+
+Evidence: workflow run 47270714944 (all three platforms reached the adapter compilation; Windows also reported LNK1104 for tbb12.lib). Upstream headers: https://github.com/blender/cycles/blob/6ea3d9bcd81a24e880f3b0cb71863cc8077c3288/src/util/array.h and https://github.com/uxlfoundation/oneTBB/blob/master/include/oneapi/tbb/detail/_config.h.

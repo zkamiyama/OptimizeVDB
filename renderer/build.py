@@ -33,6 +33,21 @@ def architecture_args(prefix: Path, system: str, machine: str) -> list[str]:
     return args
 
 
+def configure_upstream(source: str) -> str:
+    """Install an explicit-linkage compatibility guard for the pinned Cycles root."""
+    marker = "add_subdirectory(src)"
+    if source.count(marker) != 1:
+        raise RuntimeError("Pinned Cycles CMake layout changed; review compatibility patch")
+    # Conda-forge provides tbb.lib; oneTBB's MSVC header implicitly requests
+    # tbb12.lib. Cycles already explicitly links the discovered TBB library.
+    # This must cover all Cycles translation units, not only the adapter.
+    return source.replace(marker, """if(MSVC)
+  add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)
+endif()
+
+""" + marker, 1)
+
+
 def build(backends, jobs, extra):
     checkout = ROOT / "build" / "cycles-src"
     checkout.parent.mkdir(exist_ok=True)
@@ -41,7 +56,9 @@ def build(backends, jobs, extra):
         run("git", "remote", "add", "origin", "https://github.com/blender/cycles.git", cwd=checkout)
     run("git", "fetch", "--depth", "1", "origin", PIN, cwd=checkout)
     run("git", "checkout", "--detach", "--force", PIN, cwd=checkout)
-    run("git", "restore", "--source", PIN, "--", "src/app/CMakeLists.txt", cwd=checkout)
+    run("git", "restore", "--source", PIN, "--", "CMakeLists.txt", "src/app/CMakeLists.txt", cwd=checkout)
+    root_cmake = checkout / "CMakeLists.txt"
+    root_cmake.write_text(configure_upstream(root_cmake.read_text(encoding="utf-8")), encoding="utf-8")
     run("git", "submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
     app = checkout / "src/app"
     shutil.copy2(HERE / "worker.cpp", app / "optimizevdb_render_worker.cpp")
@@ -72,6 +89,8 @@ def build(backends, jobs, extra):
         f"-DCMAKE_INSTALL_PREFIX={dest}", "-DBUILD_TESTING=OFF",
         *(f"-D{k}={'ON' if v else 'OFF'}" for k,v in flags.items()),
         *architecture_args(prefix, sys.platform, platform.machine()), *extra)
+    # Link the product worker first, before the unused upstream demo executable.
+    run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","--parallel",str(jobs))
     run("cmake","--build",build_dir,"--parallel",str(jobs))
     run("cmake","--install",build_dir)
     print(f"Renderer install: {dest}")

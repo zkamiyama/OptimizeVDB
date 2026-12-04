@@ -157,7 +157,7 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     auto* shader=scene->create_node<Shader>();
     shader->name="Volume shader";
     shader->set_graph(std::move(graph)); shader->tag_update(scene);
-    array<Node*> shaders; shaders.push_back(shader); volume->set_used_shaders(shaders);
+    array<Node*> shaders(1); shaders[0]=shader; volume->set_used_shaders(shaders);
     auto* object=scene->create_node<Object>();
     object->set_geometry(volume); object->set_tfm(transform_identity());
     auto bg=make_unique<ShaderGraph>();
@@ -170,7 +170,7 @@ void render(const fs::path& source,const fs::path& output,const json& r) {
     scene->background->set_shader(scene->default_background);
     scene->background->set_transparent(false);
     auto* light=scene->create_node<BackgroundLight>();
-    array<Node*> ls; ls.push_back(scene->default_background); light->set_used_shaders(ls);
+    array<Node*> ls(1); ls[0]=scene->default_background; light->set_used_shaders(ls);
     light->set_strength(make_float3(1.f,1.f,1.f));
     auto* light_obj=scene->create_node<Object>();
     light_obj->set_geometry(light); light_obj->set_tfm(transform_identity());

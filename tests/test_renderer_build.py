@@ -1,6 +1,6 @@
 from pathlib import Path
 import pytest
-from renderer.build import architecture_args
+from renderer.build import architecture_args, configure_upstream
 
 
 def test_conda_sse2neon_layout(tmp_path):
@@ -22,3 +22,16 @@ def test_x64_and_non_macos(tmp_path):
         "-DCMAKE_OSX_ARCHITECTURES:STRING=x86_64"]
     assert architecture_args(tmp_path, "linux", "x86_64") == []
     assert architecture_args(tmp_path, "win32", "AMD64") == []
+
+
+def test_msvc_explicit_tbb_linkage():
+    source = "include(dependency_targets)\nadd_subdirectory(src)\nadd_subdirectory(third_party)\n"
+    result = configure_upstream(source)
+    assert "if(MSVC)\n  add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)\nendif()" in result
+    assert result.index("__TBB_NO_IMPLICIT_LINKAGE") < result.index("add_subdirectory(src)")
+    assert result.count("add_subdirectory(src)") == 1
+
+
+def test_upstream_patch_rejects_changed_layout():
+    with pytest.raises(RuntimeError, match="layout changed"):
+        configure_upstream("add_subdirectory(other)")
