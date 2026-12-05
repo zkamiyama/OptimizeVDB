@@ -101,10 +101,13 @@ def sdk_identity():
     return record
 
 
-def configure(root, source, name, jobs, options, install=True):
+def configure(root, source, name, jobs, options, install=True, first_targets=()):
     build = root / name
     run("cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         *cmake_args(root), f"-DCMAKE_INSTALL_PREFIX={root / 'install'}", *options)
+    if first_targets:
+        # Compile the affected upstream target before the full SDK build.
+        run("cmake", "--build", build, "--parallel", str(jobs), "--target", *first_targets)
     run("cmake", "--build", build, "--parallel", str(jobs))
     if install:
         run("cmake", "--install", build)
@@ -222,6 +225,14 @@ def prepare(root, jobs):
         if os.environ.get("GITHUB_ACTIONS") == "true":
             shutil.rmtree(root / "vdb-build")
         usd = checkout(root, "openusd")
+        # Upstream Pixar fix df1d4a3af2b7d2922c91f04584bedec58d41f224:
+        # oneTBB's version macros are no longer guaranteed by blocked_range.h.
+        # Apply the exact backport to the pinned 26.05 source, not a new
+        # dependency version combination. --index also tracks the added
+        # header so checkout(--force) resets it on the next clean build.
+        patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
+        run("git", "apply", "--check", "--index", patch, cwd=usd)
+        run("git", "apply", "--index", patch, cwd=usd)
         configure(root, usd, "usd-build", jobs, [
             "-DBUILD_SHARED_LIBS=ON", "-DPXR_BUILD_MONOLITHIC=OFF",
             "-DPXR_ENABLE_PYTHON_SUPPORT=OFF", "-DPXR_BUILD_USDVIEW=OFF",
@@ -231,7 +242,7 @@ def prepare(root, jobs):
             "-DPXR_BUILD_IMAGING=ON", "-DPXR_BUILD_USD_IMAGING=ON",
             "-DPXR_ENABLE_GL_SUPPORT=ON", "-DPXR_ENABLE_OPENVDB_SUPPORT=ON",
             "-DPXR_ENABLE_MATERIALX_SUPPORT=OFF", "-DPXR_BUILD_OPENIMAGEIO_PLUGIN=OFF",
-            "-DPXR_ENABLE_VULKAN_SUPPORT=OFF"])
+            "-DPXR_ENABLE_VULKAN_SUPPORT=OFF"], first_targets=("usdVol",))
         if os.environ.get("GITHUB_ACTIONS") == "true":
             shutil.rmtree(root / "usd-build")
         # Keep copyright files with the SDK, including on a cache hit.
