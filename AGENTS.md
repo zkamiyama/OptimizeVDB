@@ -1,0 +1,19 @@
+# Agent instructions
+
+- Read docs/architecture.md and docs/roadmap.md before architectural changes.
+- Preserve source VDBs; never write into an input file. Default output is Optimized/ beside the source files. Never silently overwrite existing output.
+- The CLI and GUI must call the same Python application service and C++ OpenVDB core. Do not substitute vdb_tool for the product core.
+- Preserve grid names, transforms, classes, vector semantics, file/grid metadata and unsupported grid types; fail visibly rather than silently dropping data. File size may grow; report actual bytes.
+- Lossy behavior must be explicit. Validate half precision eligibility and range; do not assume volume density is the only grid.
+- Use Pixi for supported dependencies and commit pixi.lock once resolved. Separate GPU SDK environments; never download CUDA/HIP/oneAPI/Metal toolchains for ordinary CPU tests.
+- GitHub Actions: test Linux, Windows, macOS; use focused PRs after bootstrap. Do not claim a build is successful without a green run. Do not merge failing PRs. GPU hardware and host-application compatibility are separate acceptance gates.
+- Record material decisions and unresolved work in issues/docs. Escalate only irreversible/product-policy decisions (license, signing credentials, distribution scope, material quality defaults). Do not store credentials or actual production caches in the repo.
+
+- Development may continue while CI is running or failing; fix failures in follow-up commits. Do not mark a gate passed until its exact implementation has been verified.
+- The public repo must not upload installers or proprietary SDKs before licensing/redistribution is cleared. GPU real-device tests are manual, isolated, dedicated self-hosted workflows. Do not run public PR code on self-hosted GPU machines.
+
+- A failing required test is a release blocker, not a waiver. Continue coding in parallel if requested, but track every current failure, identify the root cause, preserve meaningful assertions, and require green runs on the exact candidate revision. Never use continue-on-error, skip, weaker tolerances, or dummy render output to mask a failure. Diagnostic-only changes must be described as such until the actual fault is fixed.
+
+- Renderer integration uses public OpenUSD APIs and the upstream hdCycles plugin. Do not create Cycles Scene/Shader/Session nodes in the application host. Preserve upstream VDB precision and limit patches to build compatibility, backend capability reporting, headless buffer safety and Unicode file paths. A/B buffers are independently progressive; numerical VDB comparison remains separate.
+
+- Interactive Hydra previews must retain the USD Stage, renderer and VDB data across camera/material updates. Author scene changes through USD/Scene Index; render settings via public Hydra controls. Camera-only updates must not re-query VDB bounds or reload fields. Tag AOVs by actual rendered revision and reject stale A/B pairs; CI checks real load counts. Device switches and explicit serial low-memory mode may recreate workers.

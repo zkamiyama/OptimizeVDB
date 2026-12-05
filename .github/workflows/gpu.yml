@@ -1,0 +1,55 @@
+name: GPU real-device acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: Backend to test on an already registered isolated GPU runner
+        type: choice
+        options: [CUDA, OPTIX, HIP, ONEAPI, METAL]
+        required: true
+      os:
+        description: Runner OS label
+        type: choice
+        options: [Windows, Linux, macOS]
+        required: true
+permissions:
+  contents: read
+jobs:
+  gpu:
+    if: (inputs.backend == 'METAL' && inputs.os == 'macOS') || (inputs.backend != 'METAL' && inputs.os != 'macOS')
+    runs-on: [self-hosted, optimizevdb-gpu, "${{ inputs.os }}", "${{ inputs.backend }}"]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+          cache: false
+      - name: Build with selected backend
+        shell: bash
+        env:
+          BACKEND: ${{ inputs.backend }}
+        run: |
+          if [[ "$BACKEND" == CUDA || "$BACKEND" == OPTIX ]]; then
+            pixi run --manifest-path renderer/pixi.toml -e cuda build --backends CPU "$BACKEND"
+          else
+            pixi run --manifest-path renderer/pixi.toml build --backends CPU "$BACKEND"
+          fi
+      - run: pixi run -e desktop build
+      - name: Real device render and numerical checks
+        shell: bash
+        env:
+          BACKEND: ${{ inputs.backend }}
+        run: |
+          export OPTIMIZEVDB_RENDERER="$PWD/build/renderer-CPU-$BACKEND/optimizevdb-render-worker"
+          if [[ "$BACKEND" == CUDA || "$BACKEND" == OPTIX ]]; then export OPTIMIZEVDB_RENDERER_PREFIX="$PWD/renderer/.pixi/envs/cuda"; fi
+          if [[ "$RUNNER_OS" == "Windows" ]]; then export OPTIMIZEVDB_RENDERER="$OPTIMIZEVDB_RENDERER.exe"; fi
+          pixi run -e desktop python -m scripts.render_smoke --backend "$BACKEND"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-report-${{ inputs.os }}-${{ inputs.backend }}
+          path: render-smoke.json

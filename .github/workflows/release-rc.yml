@@ -1,0 +1,119 @@
+name: RC release
+on:
+  push:
+    tags: ['v*-rc.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'RC tag matching the selected source version, e.g. v0.1.0-rc.1'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rc-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+      sha: ${{ steps.candidate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact candidate and owner redistribution review
+        id: candidate
+        shell: bash
+        env:
+          RC_TAG: ${{ inputs.tag || github.ref_name }}
+          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$sha"
+          printf 'tag=%s\nsha=%s\n' "$RC_TAG" "$sha" >> "$GITHUB_OUTPUT"
+  core:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+  renderer:
+    needs: preflight
+    uses: ./.github/workflows/renderer.yml
+  installers:
+    needs: [preflight, core, renderer]
+    uses: ./.github/workflows/package.yml
+    with:
+      rc_tag: ${{ needs.preflight.outputs.tag }}
+  publish:
+    needs: [preflight, core, renderer, installers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      RC_TAG: ${{ needs.preflight.outputs.tag }}
+      CANDIDATE_SHA: ${{ needs.preflight.outputs.sha }}
+      RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rc-package-*
+          path: rc-download
+          merge-multiple: true
+      - name: Verify all assets and prepare checksums
+        run: python -m scripts.rc_release assemble --tag "$RC_TAG" --sha "$CANDIDATE_SHA"
+      - name: Create draft, verify every uploaded asset, then publish prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never move an existing tag or overwrite an existing release.
+          ref=$(git ls-remote --tags origin "refs/tags/$RC_TAG" "refs/tags/$RC_TAG^{}")
+          if [[ -z "$ref" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$RC_TAG" -f sha="$CANDIDATE_SHA" >/dev/null
+          fi
+          ref=$(git ls-remote --tags origin "refs/tags/$RC_TAG" "refs/tags/$RC_TAG^{}")
+          resolved=$(printf '%s\n' "$ref" | awk '$2 ~ /\^\{\}$/ {peeled=$1; next} {base=$1} END {print peeled ? peeled : base}')
+          test "$resolved" = "$CANDIDATE_SHA"
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$RC_TAG" <<< "$existing"; then
+            echo "A release (including a draft) already exists; refusing to overwrite it" >&2
+            exit 1
+          fi
+          gh release create "$RC_TAG" --verify-tag --draft --prerelease --latest=false --title "OptimizeVDB $RC_TAG" --notes-file release-notes.md rc-download/*
+          # GitHub's asset metadata must match the locally verified files.
+          release_id=$(gh release view "$RC_TAG" --json databaseId,isDraft,isPrerelease --jq 'select(.isDraft and .isPrerelease) | .databaseId')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" > uploaded-assets.json
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          local = {p.name: p for p in Path("rc-download").iterdir()}
+          assets = json.loads(Path("uploaded-assets.json").read_text())
+          if len(assets) != len(local) or {a["name"] for a in assets} != set(local):
+              raise RuntimeError("Uploaded release asset list differs")
+          for asset in assets:
+              path = local[asset["name"]]
+              with path.open("rb") as stream:
+                  digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+              if asset["size"] != path.stat().st_size or asset.get("digest") != digest or asset.get("state") != "uploaded":
+                  raise RuntimeError("Uploaded asset not verified: " + path.name)
+          PY
+          gh release edit "$RC_TAG" --draft=false --prerelease --latest=false
+          result=$(gh release view "$RC_TAG" --json url,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease) | .url')
+          test -n "$result"
+          printf 'Published: %s\n' "$result"

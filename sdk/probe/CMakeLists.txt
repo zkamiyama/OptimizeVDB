@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.24)
+project(OptimizeVDBSDKProbe LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(pxr CONFIG REQUIRED)
+add_executable(usd-stage-probe stage.cpp)
+target_link_libraries(usd-stage-probe PRIVATE usd sdf usdGeom usdVol usdShade usdLux tf)

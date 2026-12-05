@@ -1,0 +1,59 @@
+name: Standalone Cycles CPU proof
+on:
+  push:
+    branches: ['**']
+    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
+  pull_request:
+    paths: ['renderer/**', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'optimizevdb/render.py', 'optimizevdb/live.py', 'optimizevdb/compare_gui.py', 'scripts/render_smoke.py', 'native/**', 'pixi.toml', 'optimizevdb/service.py', 'CMakeLists.txt', '.github/workflows/renderer.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+concurrency:
+  group: renderer-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  cpu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+          cache: false
+      - name: Install native crash debugger (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gdb
+          gdb --version
+      - name: Build OpenUSD Hydra worker and hdCycles
+        env:
+          OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS: "1"
+        run: pixi run --manifest-path renderer/pixi.toml build
+      - run: pixi run -e desktop build
+      - name: Smoke render
+        env:
+          OPTIMIZEVDB_TRACE_RENDER: "1"
+          OPTIMIZEVDB_CI_BACKTRACE: "1"
+        shell: bash
+        run: |
+          export OPTIMIZEVDB_RENDERER="$PWD/build/renderer-CPU/optimizevdb-render-worker"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then export OPTIMIZEVDB_RENDERER="$OPTIMIZEVDB_RENDERER.exe"; fi
+          pixi run -e desktop python -m scripts.render_smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renderer-report-${{ matrix.os }}
+          path: |
+            render-smoke.json
+            build/renderer-CPU/build-vc-runtime-report.json
