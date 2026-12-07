@@ -1,0 +1,2 @@
+#include <windows.h>
+101 RCDATA { 1, 2, 3, 4 }

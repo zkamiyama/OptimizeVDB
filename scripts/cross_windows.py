@@ -10,6 +10,7 @@ from functools import lru_cache
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,6 +30,8 @@ ARCHIVE = BUILD / "cross-windows.tar"
 QUALIFIED = BUILD / "cross-qualified.json"
 XWIN_URL = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz"
 XWIN_SHA256 = "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
+TOOLCHAIN_PIN = json.loads((ROOT / "sdk/windows-toolchain.json").read_text(encoding="utf-8"))
+GATES = BUILD / "windows-cross-gates.json"
 require = artifact.require
 digest = artifact.digest
 run = sdk.run
@@ -94,16 +97,20 @@ def setup_sysroot():
                 stream.extractall(temp,filter="data")
             binaries=[p for p in temp.rglob("xwin") if p.is_file()]
             require(len(binaries)==1,"xwin binary missing or ambiguous")
-            run(binaries[0],"--accept-license","--arch","x86_64","--manifest-version","17",
+            run(binaries[0],"--accept-license","--arch","x86_64",
+                "--manifest-version",TOOLCHAIN_PIN["xwin_manifest_version"],
+                "--crt-version",TOOLCHAIN_PIN["crt"],"--sdk-version",TOOLCHAIN_PIN["windows_sdk"],
                 "splat","--output",SYSROOT,"--use-winsysroot-style","--preserve-ms-arch-notation",
                 cwd=temp)
     versions=sdk_versions(SYSROOT)
+    validate_sdk_versions(versions)
     windows=SYSROOT/"Windows Kits/10"
     # The pinned vcpkg opengl port uses these case-sensitive SDK spellings.
     case_alias(windows/"Include"/versions["windows_sdk"]/"um","GL")
     for name in ("OpenGL32.Lib","GlU32.Lib"):
         case_alias(windows/"Lib"/versions["windows_sdk"]/"um/x64",name)
     fingerprint=sysroot_fingerprint(SYSROOT)
+    require(fingerprint==TOOLCHAIN_PIN["sysroot_sha256"], "Pinned Microsoft sysroot bytes differ; review and explicitly update the pin")
     values={"OVDB_XWIN_ROOT":str(SYSROOT), "OVDB_XWIN_FINGERPRINT":fingerprint,
             "WindowsSdkDir":str(windows)+"/", "WindowsSDKVersion":versions["windows_sdk"]}
     print(json.dumps({"xwin":XWIN_SHA256,"versions":versions,"sysroot_sha256":fingerprint}),flush=True)
@@ -117,23 +124,65 @@ def setup_sysroot():
             print(f"export {key}={shlex.quote(value)}")
 
 
+def validate_sdk_versions(versions):
+    for name in ("crt", "windows_sdk"):
+        require(versions.get(name)==TOOLCHAIN_PIN[name],
+                f"Unexpected {name}: {versions.get(name)}; expected {TOOLCHAIN_PIN[name]}")
+
+
+def llvm_bin():
+    prefix = Path(sys.prefix).resolve()
+    require((prefix/"conda-meta").is_dir(), "Run with pixi run -e cross-build")
+    return prefix/"bin"
+
+
+def check_llvm_tool(name):
+    directory=llvm_bin()
+    path=directory/name
+    # Clang's driver mode is selected by argv[0]. Some Linux packages
+    # omit the clang-cl alias even though the driver supports MSVC.
+    if name=="clang-cl" and not path.exists() and (directory/"clang").is_file():
+        path.symlink_to("clang")
+    require(path.is_file(), f"Missing Pixi LLVM tool: {path}")
+    require(path.resolve().is_relative_to(directory.parent),
+            f"LLVM tool escapes Pixi environment: {path}")
+    if name in ("clang-cl", "lld-link"):
+        output=subprocess.check_output([str(path),"--version"],text=True)
+        require(re.search(r"(?<![0-9.])"+re.escape(TOOLCHAIN_PIN["llvm"])+r"(?![0-9.])",output),
+                f"Wrong LLVM version: {output.strip()}")
+    return path
+
+
 @lru_cache(maxsize=1)
 def compiler_identity():
     root=Path(os.environ["OVDB_XWIN_ROOT"]).resolve()
     fp=os.environ.get("OVDB_XWIN_FINGERPRINT","")
-    require(artifact.HEX.fullmatch(fp),"Missing exact xwin fingerprint; run sysroot first")
+    require(fp==TOOLCHAIN_PIN["sysroot_sha256"],"Missing exact pinned xwin fingerprint; run sysroot first")
+    versions=sdk_versions(root)
+    validate_sdk_versions(versions)
     tools={}
-    for name in ("clang-cl","lld-link","llvm-lib","llvm-rc","llvm-mt","cmake","ninja"):
-        path=shutil.which(name)
-        require(path, f"Missing cross host tool: {name}")
-        tools[name]=digest(Path(path).resolve())
+    for name in ("clang-cl","lld-link","llvm-lib","llvm-rc","llvm-mt"):
+        path=check_llvm_tool(name)
+        tools[name]=digest(path.resolve())
+    for name in ("cmake","ninja"):
+        path=llvm_bin()/name
+        require(path.is_file(), f"Missing Pixi host tool: {path}")
+        tools[name]=digest(path.resolve())
+    # Fingerprint only the resolved cross environment, not GUI dependencies.
+    packages={}
+    for path in sorted((llvm_bin().parent/"conda-meta").glob("*.json")):
+        data=json.loads(path.read_text(encoding="utf-8"))
+        packages[data["name"]]={k:data.get(k) for k in ("version","build","url","sha256","md5")}
+    for name in ("clang","clangxx","lld","llvm-tools-21"):
+        require(packages.get(name,{}).get("version")==TOOLCHAIN_PIN["llvm"],
+                f"Unpinned/missing LLVM package: {name}")
     return {"host":"linux-x64","target":"windows-x64","tools":tools,
-            "xwin":XWIN_SHA256,"sysroot_sha256":fp,**sdk_versions(root)}
+            "packages":packages,"llvm":TOOLCHAIN_PIN["llvm"],
+            "xwin":XWIN_SHA256,"sysroot_sha256":fp,**versions}
 
 
 def build_identity():
-    return {"schema":1,"source":source_inputs(),"sdk":sdk.sdk_identity(),
-            "tool_lock":digest(ROOT/"pixi.lock")}
+    return {"schema":2,"source":source_inputs(),"sdk":sdk.sdk_identity()}
 
 
 def validate_payload(root=PAYLOAD, key=None):
@@ -146,6 +195,25 @@ def validate_payload(root=PAYLOAD, key=None):
     return record
 
 
+def gate(name, action):
+    # Only metadata crosses the runner boundary; never development files.
+    key=artifact.identity_key(build_identity())
+    record=json.loads(GATES.read_text(encoding="utf-8")) if GATES.is_file() else {}
+    if record.get("key")!=key:
+        record={"key":key,"gates":{}}
+    record["gates"][name]="running"
+    GATES.parent.mkdir(exist_ok=True)
+    GATES.write_text(json.dumps(record,indent=2)+"\n",encoding="utf-8")
+    try:
+        action()
+    except BaseException:
+        record["gates"][name]="failed"
+        GATES.write_text(json.dumps(record,indent=2)+"\n",encoding="utf-8")
+        raise
+    record["gates"][name]="passed"
+    GATES.write_text(json.dumps(record,indent=2)+"\n",encoding="utf-8")
+
+
 def produce(jobs):
     require(sdk.cross_host(),"Cross producer requires Linux and an authorized xwin root")
     identity=build_identity()
@@ -156,7 +224,9 @@ def produce(jobs):
             artifact.verify_qualification(PAYLOAD,json.loads(QUALIFIED.read_text(encoding="utf-8")))
         print("Reusing exact cross-compiled payload; Windows proof remains mandatory",flush=True)
         return
-    sdk.prepare(SDK,jobs)
+    if not (SDK/"sdk-build.json").is_file():
+        sdk.prepare(SDK,jobs)
+    sdk.checked_sdk(SDK)
     sdk.build(SDK,jobs)
     launcher=SDK/"launcher-build"
     run("cmake","-S",ROOT/"packaging/launcher","-B",launcher,"-G","Ninja",
@@ -257,7 +327,7 @@ def record_installer():
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("action",choices=("sysroot","key","build","archive","qualify","record-installer"))
+    p.add_argument("action",choices=("sysroot","key","toolchain","dependencies","sdk","build","archive","qualify","record-installer"))
     p.add_argument("--jobs",type=int,default=4)
     p.add_argument("--archive",type=Path,default=ARCHIVE)
     p.add_argument("--sha256")
@@ -268,8 +338,14 @@ def main():
         setup_sysroot()
     elif args.action=="key":
         print(artifact.identity_key(build_identity()))
+    elif args.action=="toolchain":
+        gate("toolchain",lambda: sdk.prepare_toolchain(SDK))
+    elif args.action=="dependencies":
+        gate("dependencies",lambda: sdk.prepare_dependencies(SDK,args.jobs))
+    elif args.action=="sdk":
+        gate("openvdb-openusd",lambda: sdk.prepare(SDK,args.jobs))
     elif args.action=="build":
-        produce(args.jobs)
+        gate("native-runtime",lambda: produce(args.jobs))
     elif args.action=="archive":
         validate_payload()
         print(artifact.archive(PAYLOAD,ARCHIVE))

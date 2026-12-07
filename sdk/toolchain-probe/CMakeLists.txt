@@ -35,3 +35,11 @@ if(NOT cxx_ok)
   message(FATAL_ERROR "Windows C++ release CRT link probe failed:\n${cxx_log}")
 endif()
 message(STATUS "OVDB_WINDOWS_RELEASE_CRT_LINK_OK")
+
+# Modern C++20, DLL boundary, exception handling and resource compilation.
+enable_language(RC)
+add_library(ovdb-toolchain-dll SHARED boundary.cpp)
+target_compile_features(ovdb-toolchain-dll PRIVATE cxx_std_20)
+add_executable(ovdb-toolchain-probe main.cpp probe.rc)
+target_compile_features(ovdb-toolchain-probe PRIVATE cxx_std_20)
+target_link_libraries(ovdb-toolchain-probe PRIVATE ovdb-toolchain-dll)

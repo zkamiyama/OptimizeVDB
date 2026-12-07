@@ -67,6 +67,13 @@ git = "*"
 [feature.cross-tools.dependencies]
 pefile = "*"
 
+# Host LLVM for MSVC-ABI cross compilation, not Linux-target wrappers.
+[feature.cross-tools.target.linux-64.dependencies]
+clang = "==21.1.8"
+clangxx = "==21.1.8"
+lld = "==21.1.8"
+llvm-tools-21 = "==21.1.8"
+
 [feature.cross-target-test.target.win-64.dependencies]
 pefile = "*"
 vc14_runtime = ">=14.44,<15"

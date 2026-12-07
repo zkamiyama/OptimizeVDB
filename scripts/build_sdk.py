@@ -222,6 +222,67 @@ def probe(root, identity, jobs):
             raise RuntimeError("OpenUSD stage probe did not produce its success marker")
 
 
+def bootstrap_vcpkg(root):
+    vcpkg = checkout(root, "vcpkg")
+    vcpkg_exe = vcpkg / ("vcpkg" if cross_host() else "vcpkg.exe")
+    if not vcpkg_exe.is_file():
+        if cross_host():
+            run("bash", "bootstrap-vcpkg.sh", "-disableMetrics", cwd=vcpkg)
+        else:
+            run("cmd.exe", "/d", "/c", "bootstrap-vcpkg.bat", "-disableMetrics", cwd=vcpkg)
+    return vcpkg_exe
+
+
+def prepare_toolchain(root):
+    if not cross_host():
+        raise RuntimeError("Windows cross toolchain probe is Linux-only")
+    bootstrap_vcpkg(root)
+    # Exercise the pinned vcpkg chainload and real linker before the
+    # dependency graph. Do not force the MSVC runtime in the probe:
+    # legacy ports must inherit the correct release configuration too.
+    probe_dir = root / "toolchain-probe-build"
+    if probe_dir.exists():
+        shutil.rmtree(probe_dir)
+    probe_args = [arg for arg in cmake_args(root)
+                  if not arg.startswith("-DCMAKE_MSVC_RUNTIME_LIBRARY=")]
+    run("cmake", "-S", SPEC / "toolchain-probe", "-B", probe_dir,
+        "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *probe_args,
+        "-DVCPKG_CRT_LINKAGE=dynamic", "-DVCPKG_TARGET_ARCHITECTURE=x64")
+    run("cmake", "--build", probe_dir, "--parallel", "2")
+    from scripts.windows_dependencies import read_imports
+    for name in ("ovdb-toolchain-probe.exe", "ovdb-toolchain-dll.dll"):
+        imports=read_imports(probe_dir/name)
+        if any(x.lower() in {"msvcrtd.dll","ucrtbased.dll","vcruntime140d.dll","msvcp140d.dll"} for x in imports):
+            raise RuntimeError(f"Debug CRT in cross probe: {name}")
+
+
+def prepare_dependencies(root, jobs):
+    root.mkdir(parents=True,exist_ok=True)
+    vcpkg_exe=bootstrap_vcpkg(root)
+    stamp=root/"dependencies-build.json"
+    identity=sdk_identity()["fingerprint"]
+    status=root/"deps/vcpkg/status"
+    cached=json.loads(stamp.read_text(encoding="utf-8")) if stamp.is_file() else {}
+    if status.is_file() and cached=={"fingerprint":identity,"status_sha256":sdk_layout.digest(status)}:
+        print("Reusing exact local dependency SDK",flush=True)
+        return
+    stamp.unlink(missing_ok=True)
+    if (root/"deps").exists():
+        shutil.rmtree(root/"deps")
+    if cross_host():
+        prepare_toolchain(root)
+    cache = root / "vcpkg-cache"
+    cache.mkdir(exist_ok=True)
+    env = os.environ.copy()
+    env["VCPKG_BINARY_SOURCES"] = f"clear;files,{cache},readwrite"
+    env["VCPKG_MAX_CONCURRENCY"] = str(jobs)
+    run(vcpkg_exe, "install", f"--x-manifest-root={SPEC}",
+        f"--x-install-root={root / 'deps'}", f"--overlay-triplets={SPEC / 'triplets'}",
+        f"--triplet={triplet()}", f"--host-triplet={host_triplet()}", "--disable-metrics",
+        "--clean-after-build", env=env)
+    stamp.write_text(json.dumps({"fingerprint":identity,"status_sha256":sdk_layout.digest(status)},indent=2)+"\n",encoding="utf-8")
+
+
 def prepare(root, jobs):
     root.mkdir(parents=True, exist_ok=True)
     identity = sdk_identity()
@@ -241,39 +302,12 @@ def prepare(root, jobs):
         usd = checkout(root, "openusd")
         patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
         apply_openusd_backport(usd, patch)
-    vcpkg = checkout(root, "vcpkg")
-    vcpkg_exe = vcpkg / ("vcpkg" if cross_host() else "vcpkg.exe")
-    if not vcpkg_exe.is_file():
-        if cross_host():
-            run("bash", "bootstrap-vcpkg.sh", "-disableMetrics", cwd=vcpkg)
-        else:
-            run("cmd.exe", "/d", "/c", "bootstrap-vcpkg.bat", "-disableMetrics", cwd=vcpkg)
     if needs_rebuild:
-        for name in ("deps", "install", "vdb-build", "usd-build", "probe-build", "core-build", "runtime"):
+        for name in ("install", "vdb-build", "usd-build", "probe-build", "core-build", "runtime"):
             path = root / name
             if path.exists():
                 shutil.rmtree(path)
-        if cross_host():
-            # Exercise the pinned vcpkg chainload and real linker before the
-            # dependency graph. Do not force the MSVC runtime in the probe:
-            # legacy ports must inherit the correct release configuration too.
-            probe_dir = root / "toolchain-probe-build"
-            if probe_dir.exists():
-                shutil.rmtree(probe_dir)
-            probe_args = [arg for arg in cmake_args(root)
-                          if not arg.startswith("-DCMAKE_MSVC_RUNTIME_LIBRARY=")]
-            run("cmake", "-S", SPEC / "toolchain-probe", "-B", probe_dir,
-                "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *probe_args,
-                "-DVCPKG_CRT_LINKAGE=dynamic", "-DVCPKG_TARGET_ARCHITECTURE=x64")
-        cache = root / "vcpkg-cache"
-        cache.mkdir(exist_ok=True)
-        env = os.environ.copy()
-        env["VCPKG_BINARY_SOURCES"] = f"clear;files,{cache},readwrite"
-        env["VCPKG_MAX_CONCURRENCY"] = str(jobs)
-        run(vcpkg_exe, "install", f"--x-manifest-root={SPEC}",
-            f"--x-install-root={root / 'deps'}", f"--overlay-triplets={SPEC / 'triplets'}",
-            f"--triplet={triplet()}", f"--host-triplet={host_triplet()}", "--disable-metrics",
-            "--clean-after-build", env=env)
+        prepare_dependencies(root,jobs)
         vdb = checkout(root, "openvdb")
         configure(root, vdb, "vdb-build", jobs, [
             "-DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON",

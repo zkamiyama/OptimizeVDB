@@ -1,6 +1,12 @@
 name: Native SDK proof (Windows)
 on:
   workflow_dispatch:
+    inputs:
+      stage:
+        description: Independent Windows cross SDK qualification stage
+        type: choice
+        options: [toolchain, dependencies, sdk, full]
+        default: full
   workflow_call:
     inputs:
       rc_tag:
@@ -23,6 +29,7 @@ jobs:
       WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
       SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
       RC_TAG: ${{ inputs.rc_tag }}
+      SDK_STAGE: ${{ inputs.stage || 'full' }}
     outputs:
       key: ${{ steps.identity.outputs.key }}
       archive_sha256: ${{ steps.archive.outputs.sha256 }}
@@ -54,12 +61,11 @@ jobs:
             echo "::error::Review runtime binary redistribution and set SDK_CACHE_APPROVED=true before cross-runner transfer"
             exit 1
           fi
-      - name: Install Linux LLVM host toolchain
+      - name: Install non-LLVM Linux host build utilities
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 llvm-18-tools build-essential autoconf automake libtool pkg-config zip unzip curl bison flex nasm
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config zip unzip curl bison flex nasm
       - name: Fetch authorized xwin sysroot (never cached or uploaded)
         run: pixi run -e cross-build python -m scripts.cross_windows sysroot
       - name: Identify compiler, exact sysroot and native inputs
@@ -70,6 +76,7 @@ jobs:
           [[ "$key" =~ ^[0-9a-f]{64}$ ]]
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
+        if: env.SDK_STAGE == 'full'
         id: runtime-cache
         with:
           path: |
@@ -80,9 +87,20 @@ jobs:
       - name: Require cached target qualification
         if: steps.runtime-cache.outputs.cache-hit == 'true'
         run: test -f build/cross-qualified.json
-      - name: Cross compile or reuse OpenVDB, OpenUSD, hdCycles, workers, probes and launchers
+      - name: Gate 0 - real C and C++20 CRT, DLL and resource link
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: pixi run -e cross-build python -m scripts.cross_windows toolchain
+      - name: Gate 1 - pinned vcpkg dependency graph
+        if: env.SDK_STAGE != 'toolchain' && steps.runtime-cache.outputs.cache-hit != 'true'
+        run: pixi run -e cross-build python -m scripts.cross_windows dependencies --jobs 4
+      - name: Gates 2-3 - OpenVDB and OpenUSD source SDK
+        if: (env.SDK_STAGE == 'sdk' || env.SDK_STAGE == 'full') && steps.runtime-cache.outputs.cache-hit != 'true'
+        run: pixi run -e cross-build python -m scripts.cross_windows sdk --jobs 4
+      - name: Gate 4 - hdCycles, workers and launchers
+        if: env.SDK_STAGE == 'full'
         run: pixi run -e cross-build python -m scripts.cross_windows build --jobs 4
       - name: Seal transfer archive (no Microsoft development SDK or installer)
+        if: env.SDK_STAGE == 'full'
         id: archive
         shell: bash
         run: |
@@ -91,6 +109,7 @@ jobs:
           echo "sha256=$hash" >> "$GITHUB_OUTPUT"
           echo "name=windows-cross-${{ steps.identity.outputs.key }}-attempt-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
+        if: env.SDK_STAGE == 'full'
         with:
           name: ${{ steps.archive.outputs.name }}
           path: build/cross-windows.tar
@@ -102,6 +121,8 @@ jobs:
         with:
           name: windows-cross-build-report-attempt-${{ github.run_attempt }}
           path: |
+            build/windows-cross-gates.json
+            build/sdk-cross-win64/dependencies-build.json
             build/cross-windows/cross-manifest.json
             build/sdk-cross-win64/sdk-build.json
             build/sdk-cross-win64/renderer-build.json
@@ -112,6 +133,7 @@ jobs:
   windows-verify-package:
     name: Windows execution and Inno packaging (no C++ compiler)
     needs: cross-build
+    if: (inputs.stage || 'full') == 'full'
     runs-on: windows-2022
     timeout-minutes: 60
     env:
