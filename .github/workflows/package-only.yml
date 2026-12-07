@@ -36,7 +36,8 @@ jobs:
       NATIVE_MANIFEST: ${{ inputs.manifest_sha256 }}
       NATIVE_RUN: ${{ inputs.native_run_id }}
       NATIVE_ATTEMPT: ${{ inputs.native_run_attempt }}
-      SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED }}
+      # Same owner-authorized Windows development scope as native-sdk.yml.
+      SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED || (inputs.runner == 'windows-2022' && github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
       GH_TOKEN: ${{ github.token }}
       OPTIMIZEVDB_TRACE_RENDER: '1'
       OPTIMIZEVDB_CI_BACKTRACE: '1'

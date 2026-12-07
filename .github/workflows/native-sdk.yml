@@ -17,8 +17,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
-      WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE }}
-      SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED }}
+      # Explicit owner authorization, 2026-12-07, for Windows CPU development.
+      # Repository variables take precedence, including an explicit "false".
+      # No fallback approval for tags, forks, PR events or other branches.
+      WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
+      SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
       RC_TAG: ${{ inputs.rc_tag }}
     outputs:
       key: ${{ steps.identity.outputs.key }}
