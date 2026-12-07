@@ -1,17 +1,66 @@
+diff --git a/pxr/base/arch/defines.h b/pxr/base/arch/defines.h
+--- a/pxr/base/arch/defines.h
++++ b/pxr/base/arch/defines.h
+@@ -58,7 +58,12 @@
+ // Compiler
+ //
+ 
+-#if defined(__clang__)
++// Select the MSVC-compatible implementation on Windows, including clang-cl.
++// Do not change compiler-provided identity macros or the CMake compiler ID.
++#if defined(ARCH_OS_WINDOWS) && defined(_MSC_VER)
++#define ARCH_COMPILER_MSVC
++#define ARCH_COMPILER_MSVC_VERSION _MSC_VER
++#elif defined(__clang__)
+ #define ARCH_COMPILER_CLANG
+ #define ARCH_COMPILER_CLANG_MAJOR __clang_major__
+ #define ARCH_COMPILER_CLANG_MINOR __clang_minor__
+@@ -96,7 +101,9 @@
+ // See here for more detail about MSVC's preprocessors:
+ // https://learn.microsoft.com/en-us/cpp/preprocessor/preprocessor-experimental-overview
+ #if defined(ARCH_COMPILER_MSVC)
+-    #if !defined(_MSVC_TRADITIONAL) || _MSVC_TRADITIONAL
++    // clang-cl has a conforming preprocessor and may omit this MSVC macro.
++    #if (defined(_MSVC_TRADITIONAL) && _MSVC_TRADITIONAL) || \
++        (!defined(_MSVC_TRADITIONAL) && !defined(__clang__))
+     #define ARCH_PREPROCESSOR_MSVC_TRADITIONAL
+     #endif
+ #endif
+@@ -121,7 +128,8 @@
+ // The definitions will only be defined if the compiler is actually
+ // building with a specific sanitizer. The absence of a definition
+ // means the compiler is not building with that sanitizer.
+-#if defined(ARCH_COMPILER_CLANG)
++// Sanitizer detection follows the real compiler capability, not the ABI path.
++#if defined(__clang__)
+     #if defined(__has_feature)
+         #if __has_feature(address_sanitizer)
+             #define ARCH_SANITIZE_ADDRESS
+diff --git a/cmake/defaults/CXXDefaults.cmake b/cmake/defaults/CXXDefaults.cmake
+--- a/cmake/defaults/CXXDefaults.cmake
++++ b/cmake/defaults/CXXDefaults.cmake
+@@ -13,12 +13,14 @@
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+-if (CMAKE_COMPILER_IS_GNUCXX)
++# Use the existing MSVC profile for every MSVC-compatible frontend,
++# including clang-cl. Keep the actual CMake compiler identity intact.
++if (MSVC)
++    include(msvcdefaults)
++elseif (CMAKE_COMPILER_IS_GNUCXX)
+     include(gccdefaults)
+ elseif ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
+     include(clangdefaults)
+-elseif(MSVC)
+-    include(msvcdefaults)
+ endif()
+ 
+ _add_define(GL_GLEXT_PROTOTYPES)
 diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
 --- a/pxr/base/arch/attributes.h
 +++ b/pxr/base/arch/attributes.h
-@@ -286,7 +286,8 @@
-     };                                                                         \
-     static void _name()
- 
--#elif defined(ARCH_COMPILER_GCC) || defined(ARCH_COMPILER_CLANG)
-+#elif (defined(ARCH_COMPILER_GCC) || defined(ARCH_COMPILER_CLANG)) && \
-+      !defined(ARCH_OS_WINDOWS)
- 
- // The used attribute is required to prevent these apparently unused functions
- // from being removed by the linker.
-@@ -302,14 +303,26 @@
+@@ -302,14 +302,26 @@
  #    include "pxr/base/arch/api.h"
      
  // Entry for a constructor/destructor in the custom section.
@@ -31,7 +80,7 @@ diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
 +
 +// clang-cl can eliminate the unused MSVC retention workaround under
 +// optimization. Keep each actual COFF record, not only its callback.
-+#   if defined(ARCH_COMPILER_CLANG)
++#   if defined(__clang__)
 +#       define _ARCH_COFF_KEEP __attribute__((used))
 +#   else
 +#       define _ARCH_COFF_KEEP
@@ -40,7 +89,7 @@ diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
  // Declare the special sections.
  #   pragma section(".pxrctor", read)
  #   pragma section(".pxrdtor", read)
-@@ -329,7 +342,7 @@
+@@ -329,7 +341,7 @@
  #   define ARCH_CONSTRUCTOR(_name, _priority)                                  \
      static void _name();                                                       \
      namespace {                                                                \
@@ -49,7 +98,7 @@ diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
      static const Arch_ConstructorEntry                                         \
      _ARCH_CAT_NOEXPAND(arch_ctor_, _name) = {                                  \
          reinterpret_cast<Arch_ConstructorEntry::Type>(&_name),                 \
-@@ -348,7 +361,7 @@
+@@ -348,7 +360,7 @@
  #   define ARCH_DESTRUCTOR(_name, _priority)                                   \
      static void _name();                                                       \
      namespace {                                                                \
@@ -58,36 +107,3 @@ diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
      static const Arch_ConstructorEntry                                         \
      _ARCH_CAT_NOEXPAND(arch_dtor_, _name) = {                                  \
          reinterpret_cast<Arch_ConstructorEntry::Type>(&_name),                 \
-diff --git a/pxr/base/arch/math.h b/pxr/base/arch/math.h
---- a/pxr/base/arch/math.h
-+++ b/pxr/base/arch/math.h
-@@ -121,7 +121,8 @@
- {
- #if defined(ARCH_COMPILER_GCC) || defined(ARCH_COMPILER_CLANG) && \
-     !defined(ARCH_OS_WASM_VM)
--    return __builtin_ctzl(x);
-+    // Windows uses LLP64: unsigned long is only 32 bits.
-+    return __builtin_ctzll(x);
- #elif defined(ARCH_COMPILER_MSVC)
-     unsigned long index;
-     _BitScanForward64(&index, x);
-diff --git a/cmake/defaults/gccclangshareddefaults.cmake b/cmake/defaults/gccclangshareddefaults.cmake
---- a/cmake/defaults/gccclangshareddefaults.cmake
-+++ b/cmake/defaults/gccclangshareddefaults.cmake
-@@ -15,7 +15,15 @@
- # mismatches. In order for us to catch these issues on all platforms we enable 
- # the warning for mismatched-tags
- # here for all GCC/Clang builds.
--set(_PXR_GCC_CLANG_SHARED_CXX_FLAGS "${_PXR_GCC_CLANG_SHARED_CXX_FLAGS} -Wall -Wformat-security -Wmismatched-tags")
-+# clang-cl interprets bare -Wall as /Wall (-Weverything), not Clang -Wall.
-+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND
-+    CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-+    set(_PXR_WALL "/clang:-Wall")
-+else()
-+    set(_PXR_WALL "-Wall")
-+endif()
-+set(_PXR_GCC_CLANG_SHARED_CXX_FLAGS "${_PXR_GCC_CLANG_SHARED_CXX_FLAGS} ${_PXR_WALL} -Wformat-security -Wmismatched-tags")
-+unset(_PXR_WALL)
- 
- # Errors are warnings in strict build mode.
- if (${PXR_STRICT_BUILD_MODE})

@@ -53,9 +53,9 @@ if(NOT OVDB_SDK_HEADER_OVERLAY)
 endif()
 target_precompile_headers(ovdb-toolchain-dll PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/probe-pch.hpp>")
-# Compile with the actual named OpenUSD warning options under clang-cl.
+# Use the existing OpenUSD MSVC numeric warnings under clang-cl.
 target_compile_options(ovdb-toolchain-dll PRIVATE
-  "$<$<COMPILE_LANGUAGE:CXX>:-Wno-deprecated;-Wno-deprecated-declarations;-Wno-unused-local-typedefs>")
+  "$<$<COMPILE_LANGUAGE:CXX>:/W3;/wd4003;/wd4244;/wd4305;/wd4267;/wd4506;/wd4091;/wd4273;/wd4180;/wd4334>")
 add_executable(ovdb-toolchain-probe main.cpp probe.rc)
 target_compile_features(ovdb-toolchain-probe PRIVATE cxx_std_20)
 target_link_libraries(ovdb-toolchain-probe PRIVATE ovdb-toolchain-dll)

@@ -459,11 +459,18 @@ def prepare(root, jobs):
         usd = checkout(root, "openusd")
         patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
         apply_openusd_backport(usd, patch)
-        apply_openusd_backport(usd, SPEC / "patches/openusd-26.05-clang-cl-warnings.patch")
-        apply_openusd_backport(usd, SPEC / "patches/openusd-26.05-windows-clang-arch.patch")
-        run("cmake",
-            f"-DOVDB_OPENUSD_WARNING_HELPER={usd / 'cmake/defaults/CXXHelpers.cmake'}",
-            "-P", SPEC / "toolchain-probe/check-openusd-warnings.cmake")
+        apply_openusd_backport(usd, SPEC / "patches/openusd-26.05-msvc-compatible.patch")
+        run("cmake", f"-DOVDB_OPENUSD_SOURCE={usd}",
+            "-P", SPEC / "toolchain-probe/check-openusd-msvc-profile.cmake")
+        if cross_host():
+            # Test the real patched OpenUSD header using the pinned compiler.
+            # This is a COFF compile-only test; the full Windows stage probe
+            # still proves constructor/destructor registration at runtime.
+            run(Path(os.environ["OVDB_LLVM_BIN"]) / "clang-cl",
+                "--target=x86_64-pc-windows-msvc", "--no-default-config",
+                "/nologo", "/c", "/std:c++17", "/clang:-march=x86-64-v3",
+                f"/I{usd}", f"/Fo{root / 'openusd-msvc-profile.obj'}", "--",
+                SPEC / "toolchain-probe/check-openusd-msvc.cpp")
     if needs_rebuild:
         for name in ("install", "vdb-build", "usd-build", "probe-build", "core-build", "runtime"):
             path = root / name
