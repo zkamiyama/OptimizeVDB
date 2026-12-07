@@ -24,6 +24,8 @@ on:
         required: false
         default: '1'
         type: string
+env:
+  PIXI_LOCKED: 'true'
 permissions:
   contents: read
   actions: read
@@ -58,6 +60,7 @@ jobs:
           fi
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
+          pixi-version: v0.86.0
           run-install: false
           cache: false
       - name: Resolve packaging tools only (no native dependency SDK)

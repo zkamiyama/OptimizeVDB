@@ -9,6 +9,8 @@ on:
       rc_tag:
         type: string
         default: ''
+env:
+  PIXI_LOCKED: 'true'
 permissions:
   contents: read
 concurrency:
@@ -47,6 +49,7 @@ jobs:
         run: python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$(git rev-parse HEAD)"
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
+          pixi-version: v0.86.0
           run-install: false
           cache: false
       - name: Install native crash debugger and Debian packaging tools (Linux)

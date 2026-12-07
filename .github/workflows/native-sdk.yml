@@ -12,6 +12,8 @@ on:
       rc_tag:
         type: string
         default: ''
+env:
+  PIXI_LOCKED: 'true'
 permissions:
   contents: read
 concurrency:
@@ -39,14 +41,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
+          pixi-version: v0.86.0
           run-install: false
           cache: false
       - name: Resolve host-only build tools
-        shell: bash
-        run: |
-          if [[ ! -f pixi.lock ]]; then pixi lock; fi
-          pixi install --locked -e cross-build
-          echo "PIXI_LOCKED=true" >> "$GITHUB_ENV"
+        run: pixi install --locked -e cross-build
       - name: Test cross artifact and existing SDK contracts
         run: pixi run -e cross-build python -m pytest -q tests/test_cross_artifact.py tests/test_sdk_layout.py tests/test_sdk_backport.py tests/test_renderer_build.py
       - name: Require owner approval for SDK use and binary transfer
@@ -152,14 +151,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
+          pixi-version: v0.86.0
           run-install: false
           cache: false
       - name: Resolve Python, Qt and redistributable VC runtime only
-        shell: bash
-        run: |
-          if [[ ! -f pixi.lock ]]; then pixi lock; fi
-          pixi install --locked -e cross-test
-          echo "PIXI_LOCKED=true" >> "$GITHUB_ENV"
+        run: pixi install --locked -e cross-test
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.cross-build.outputs.artifact_name }}

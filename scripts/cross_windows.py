@@ -186,7 +186,7 @@ def setup_llvm():
             require(digest(archive)==archive_hash,"Upstream LLVM archive SHA-256 mismatch")
             extracted=temp/"extract"
             extracted.mkdir()
-            # GNU tar extracts in archive order, preserving symlinks. Inspect
+            # Extract in archive order, preserving symlinks. Inspect
             # only the verified upstream archive; Python's data filter rejects
             # escaping links and special files.
             with tarfile.open(archive,"r:xz") as stream:
@@ -216,7 +216,7 @@ def setup_llvm():
     else:
         import shlex
         print(f"export OVDB_LLVM_BIN={shlex.quote(str(directory))}")
-        print(f"export PATH={shlex.quote(str(directory))}:\$PATH".replace("\\$","$"))
+        print(f"export PATH={shlex.quote(str(directory))}:$PATH")
 
 
 def check_llvm_tool(name):
