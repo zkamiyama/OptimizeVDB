@@ -31,6 +31,11 @@ endif()
 # calling vcpkg port is configured with CMAKE_BUILD_TYPE=Release.
 set(CMAKE_TRY_COMPILE_CONFIGURATION Release CACHE STRING "Windows cross CRT probe configuration" FORCE)
 foreach(lang C CXX)
+  # All Windows target C/C++ (including vcpkg ports and direct SDK projects)
+  # uses the same deterministic x86-64-v3 baseline. Host tools stay native.
+  if(NOT CMAKE_${lang}_FLAGS MATCHES "march=x86-64-v3")
+    string(APPEND CMAKE_${lang}_FLAGS " /clang:-march=x86-64-v3")
+  endif()
   # Non-CMake port helpers read the flags but not CMAKE_*_COMPILER_TARGET.
   if(NOT CMAKE_${lang}_FLAGS MATCHES "--target=")
     string(APPEND CMAKE_${lang}_FLAGS " --target=x86_64-pc-windows-msvc")

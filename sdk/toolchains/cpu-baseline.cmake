@@ -1,0 +1,37 @@
+# Deterministic target ISA for OptimizeVDB-owned C/C++ and Cycles sources.
+# Do not use the build host's CPU as the target or pass x86 flags to ARM.
+include_guard(GLOBAL)
+
+function(ovdb_apply_cpu_baseline)
+  if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    set(arch "${CMAKE_OSX_ARCHITECTURES}")
+    if("x86_64" IN_LIST arch AND NOT arch STREQUAL "x86_64")
+      message(FATAL_ERROR "Build Intel and ARM64 macOS slices separately")
+    endif()
+  else()
+    set(arch "${CMAKE_SYSTEM_PROCESSOR}")
+  endif()
+  string(TOLOWER "${arch}" arch)
+  if(NOT arch MATCHES "^(x86_64|amd64|x64)$")
+    return()
+  endif()
+
+  foreach(lang C CXX)
+    if(NOT CMAKE_${lang}_COMPILER_LOADED)
+      continue()
+    endif()
+    if(CMAKE_${lang}_COMPILER_ID STREQUAL "MSVC")
+      # Only the legacy native MSVC developer path uses this approximation.
+      set(flag "/arch:AVX2")
+    elseif(CMAKE_${lang}_COMPILER_ID MATCHES "Clang" AND
+           CMAKE_${lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+      set(flag "/clang:-march=x86-64-v3")
+    elseif(CMAKE_${lang}_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+      set(flag "-march=x86-64-v3")
+    else()
+      message(FATAL_ERROR "Unsupported x64 compiler for the v3 baseline: ${CMAKE_${lang}_COMPILER_ID}")
+    endif()
+    add_compile_options("$<$<COMPILE_LANGUAGE:${lang}>:${flag}>")
+  endforeach()
+  message(STATUS "OptimizeVDB x64 target baseline: x86-64-v3 (MSVC legacy: /arch:AVX2)")
+endfunction()

@@ -71,7 +71,8 @@ def cmake_args(root):
         "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL",
         *([f"-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE={SPEC/'toolchains/windows-clang.cmake'}",
            f"-DOVDB_TARGET_PREFIX={root/'install'}",
-           f"-DOVDB_XWIN_ROOT={os.environ['OVDB_XWIN_ROOT']}"] if cross_host() else []),
+           f"-DOVDB_XWIN_ROOT={os.environ['OVDB_XWIN_ROOT']}"] if cross_host() else
+          ["-DCMAKE_C_FLAGS_INIT=/arch:AVX2", "-DCMAKE_CXX_FLAGS_INIT=/arch:AVX2"]),
     ]
 
 

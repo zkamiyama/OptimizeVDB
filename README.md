@@ -6,6 +6,10 @@ Cross-platform OpenVDB sequence optimizer for VFX, including EmberGen → Blende
 
 Originals are never modified by the application. Output defaults to an Optimized subdirectory alongside the source. Existing outputs are rejected.
 
+## CPU requirements
+
+The default x86-64 build target is **x86-64-v3** (AVX2, FMA, F16C, BMI1/2, SSE4.2 and the other v3 features, with OS AVX state support). Typical supported CPUs include Intel Haswell-era Core or newer and AMD Zen or newer; check the actual CPU feature set, especially low-end and virtual CPUs. Older x64 CPUs are no longer supported by these builds. Native ARM64 retains its own architecture baseline. Prebuilt third-party Pixi libraries retain their upstream compiler settings. Windows cross SDK target binaries are built from source with the v3 baseline. The legacy local MSVC developer path uses /arch:AVX2.
+
 ## Develop
 
 Install Pixi from https://pixi.sh/. On Windows run in an x64 MSVC Developer shell (Visual Studio Build Tools with C++/Windows SDK). On macOS install Xcode command-line tools.

@@ -35,14 +35,17 @@ def architecture_args(prefix: Path, system: str, machine: str) -> list[str]:
 
 
 def configure_upstream(source: str) -> str:
-    """Install an explicit-linkage compatibility guard for the pinned Cycles root."""
+    """Install CPU baseline and explicit-linkage guards for the pinned Cycles root."""
     marker = "add_subdirectory(src)"
     if source.count(marker) != 1:
         raise RuntimeError("Pinned Cycles CMake layout changed; review compatibility patch")
     # Conda-forge provides tbb.lib; oneTBB's MSVC header implicitly requests
     # tbb12.lib. Cycles already explicitly links the discovered TBB library.
     # This must cover all Cycles translation units, not only the adapter.
-    return source.replace(marker, """if(MSVC)
+    return source.replace(marker, """include("${CMAKE_CURRENT_SOURCE_DIR}/optimizevdb-cpu-baseline.cmake")
+ovdb_apply_cpu_baseline()
+
+if(MSVC)
   add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)
 endif()
 
@@ -74,6 +77,8 @@ def build(backends, jobs, extra, sdk_root=None):
         from hydra_patches import replace_once
         external.write_text(replace_once(external.read_text(encoding="utf-8"),
             "  set(WITH_PYTHON ON)", "  set(WITH_PYTHON OFF)"), encoding="utf-8")
+    shutil.copy2(ROOT / "sdk/toolchains/cpu-baseline.cmake",
+                 checkout / "optimizevdb-cpu-baseline.cmake")
     root_cmake = checkout / "CMakeLists.txt"
     root_cmake.write_text(configure_upstream(root_cmake.read_text(encoding="utf-8")), encoding="utf-8")
     run("git", "submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)

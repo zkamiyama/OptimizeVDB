@@ -15,6 +15,9 @@ try_compile(c_ok SOURCE_FROM_CONTENT crt_probe.c [=[
 #if !defined(_DLL) || defined(_DEBUG)
 #error Expected release dynamic MSVC CRT (/MD)
 #endif
+#if !defined(__AVX__) || !defined(__AVX2__) || !defined(__FMA__) || !defined(__F16C__) || !defined(__BMI__) || !defined(__BMI2__) || !defined(__LZCNT__) || !defined(__MOVBE__) || !defined(__POPCNT__) || !defined(__SSSE3__) || !defined(__SSE4_1__) || !defined(__SSE4_2__) || !defined(__XSAVE__)
+#error Expected x86-64-v3 target features
+#endif
 #include <stdio.h>
 int main(int argc, char **argv) { return puts(argv[argc - 1]) < 0; }
 ]=] NO_CACHE OUTPUT_VARIABLE c_log)
@@ -26,6 +29,9 @@ try_compile(cxx_ok SOURCE_FROM_CONTENT crt_probe.cpp [=[
 #if !defined(_DLL) || defined(_DEBUG)
 #error Expected release dynamic MSVC CRT (/MD)
 #endif
+#if !defined(__AVX__) || !defined(__AVX2__) || !defined(__FMA__) || !defined(__F16C__) || !defined(__BMI__) || !defined(__BMI2__) || !defined(__LZCNT__) || !defined(__MOVBE__) || !defined(__POPCNT__) || !defined(__SSSE3__) || !defined(__SSE4_1__) || !defined(__SSE4_2__) || !defined(__XSAVE__)
+#error Expected x86-64-v3 target features
+#endif
 #include <string>
 int main(int argc, char **argv) {
     return std::string(argv[argc - 1]).empty();
@@ -35,6 +41,7 @@ if(NOT cxx_ok)
   message(FATAL_ERROR "Windows C++ release CRT link probe failed:\n${cxx_log}")
 endif()
 message(STATUS "OVDB_WINDOWS_RELEASE_CRT_LINK_OK")
+message(STATUS "OVDB_WINDOWS_X86_64_V3_OK")
 
 # Modern C++20, DLL boundary, exception handling and resource compilation.
 enable_language(RC)

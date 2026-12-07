@@ -63,3 +63,8 @@ def test_clang_consumer_uses_gcc_openusd_public_layout():
     assert 'OPTIMIZEVDB_USD_GNU_STL_ABI AND CMAKE_SYSTEM_NAME STREQUAL "Linux"' in source
     assert 'CMAKE_CXX_COMPILER_ID MATCHES "^Clang$"' in source
     assert source.index("ARCH_HAS_GNU_STL_EXTENSIONS=1") < source.index("add_subdirectory(src)")
+
+
+def test_cpu_baseline_applies_before_cycles_targets():
+    source = configure_upstream("add_subdirectory(src)\nadd_subdirectory(third_party)\n")
+    assert source.index("ovdb_apply_cpu_baseline()") < source.index("add_subdirectory(src)")

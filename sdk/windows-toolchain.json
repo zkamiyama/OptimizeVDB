@@ -6,5 +6,6 @@
   "sysroot_sha256": "9ed9e285ec315b9d04c683b2bac184b8420f954299ebaf1f669dd3b75f59893d",
   "xwin_manifest_version": "17",
   "llvm_archive": "LLVM-21.1.8-Linux-X64.tar.xz",
-  "llvm_sha256": "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b"
+  "llvm_sha256": "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b",
+  "cpu_baseline": "x86-64-v3"
 }

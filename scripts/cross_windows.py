@@ -258,7 +258,8 @@ def compiler_identity():
         packages[data["name"]]={k:data.get(k) for k in ("version","build","url","sha256","md5")}
     require({"python","cmake","ninja","pefile"} <= packages.keys(), "Incomplete Pixi host environment")
     return {"host":"linux-x64","target":"windows-x64","tools":tools,
-            "packages":packages,"llvm":TOOLCHAIN_PIN["llvm"],"llvm_archive_sha256":TOOLCHAIN_PIN["llvm_sha256"],
+            "packages":packages,"cpu_baseline":TOOLCHAIN_PIN["cpu_baseline"],
+            "llvm":TOOLCHAIN_PIN["llvm"],"llvm_archive_sha256":TOOLCHAIN_PIN["llvm_sha256"],
             "xwin":XWIN_SHA256,"sysroot_sha256":fp,**versions}
 
 

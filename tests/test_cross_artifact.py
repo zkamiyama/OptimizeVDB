@@ -98,6 +98,7 @@ def test_cross_toolchain_pin_contract():
         w.validate_sdk_versions({"crt":"14.99", "windows_sdk":pin["windows_sdk"]})
     with pytest.raises(RuntimeError, match="Unexpected windows_sdk"):
         w.validate_sdk_versions({"crt":pin["crt"], "windows_sdk":"10.0.99999"})
+    assert pin["cpu_baseline"] == "x86-64-v3"
     assert c.HEX.fullmatch(pin["sysroot_sha256"])
     assert c.HEX.fullmatch(pin["llvm_sha256"])
     assert pin["llvm_archive"]=="LLVM-"+pin["llvm"]+"-Linux-X64.tar.xz"
