@@ -141,14 +141,15 @@ def sdk_identity():
     return record
 
 
-def configure(root, source, name, jobs, options, install=True, first_targets=()):
+def configure(root, source, name, jobs, options, install=True, first_targets=(), keep_going=False):
     build = root / name
     run("cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         *cmake_args(root), f"-DCMAKE_INSTALL_PREFIX={root / 'install'}", *options)
+    ninja_args = ("--", "-k", "0") if keep_going else ()
     if first_targets:
         # Compile the affected upstream target before the full SDK build.
-        run("cmake", "--build", build, "--parallel", str(jobs), "--target", *first_targets)
-    run("cmake", "--build", build, "--parallel", str(jobs))
+        run("cmake", "--build", build, "--parallel", str(jobs), "--target", *first_targets, *ninja_args)
+    run("cmake", "--build", build, "--parallel", str(jobs), *ninja_args)
     if install:
         run("cmake", "--install", build)
     return build
@@ -224,7 +225,7 @@ def probe(root, identity, jobs):
         assemble(root, runtime, identity, [built / "usd-stage-probe.exe"])
         completed = run(runtime / "usd-stage-probe.exe", cwd=Path(temp), env=runtime_env(runtime), capture=True)
         print(completed.stdout, completed.stderr, flush=True)
-        if "OVDB_SDK_STAGE_OK" not in completed.stdout:
+        if not all(marker in completed.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK")):
             raise RuntimeError("OpenUSD stage probe did not produce its success marker")
 
 
@@ -459,6 +460,7 @@ def prepare(root, jobs):
         patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
         apply_openusd_backport(usd, patch)
         apply_openusd_backport(usd, SPEC / "patches/openusd-26.05-clang-cl-warnings.patch")
+        apply_openusd_backport(usd, SPEC / "patches/openusd-26.05-windows-clang-arch.patch")
         run("cmake",
             f"-DOVDB_OPENUSD_WARNING_HELPER={usd / 'cmake/defaults/CXXHelpers.cmake'}",
             "-P", SPEC / "toolchain-probe/check-openusd-warnings.cmake")
@@ -489,7 +491,7 @@ def prepare(root, jobs):
             "-DPXR_BUILD_IMAGING=ON", "-DPXR_BUILD_USD_IMAGING=ON",
             "-DPXR_ENABLE_GL_SUPPORT=ON", "-DPXR_ENABLE_OPENVDB_SUPPORT=ON",
             "-DPXR_ENABLE_MATERIALX_SUPPORT=OFF", "-DPXR_BUILD_OPENIMAGEIO_PLUGIN=OFF",
-            "-DPXR_ENABLE_VULKAN_SUPPORT=OFF"], first_targets=("usdVol",))
+            "-DPXR_ENABLE_VULKAN_SUPPORT=OFF"], first_targets=("usdVol",), keep_going=cross_host())
         if os.environ.get("GITHUB_ACTIONS") == "true":
             shutil.rmtree(root / "usd-build")
         # Keep copyright files with the SDK, including on a cache hit.
@@ -572,7 +574,7 @@ def build(root, jobs):
         shutil.copytree(runtime, probe_runtime)
         sdk_layout.copy_file(probe_exe, probe_runtime / probe_exe.name)
         result = run(probe_runtime / probe_exe.name, cwd=Path(temp), env=runtime_env(probe_runtime), capture=True)
-        if "OVDB_SDK_STAGE_OK" not in result.stdout:
+        if not all(marker in result.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK")):
             raise RuntimeError("Final runtime failed USD stage proof")
     # CTest uses the new C++ SDK only, not the Pixi native libraries.
     run(shutil.which("ctest"), "--test-dir", core, "--output-on-failure", env=runtime_env(runtime))

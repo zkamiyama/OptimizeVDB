@@ -1,5 +1,10 @@
 // Verify real OpenUSD schema/file-format registration before compiling Cycles.
 #include <pxr/pxr.h>
+#include <pxr/base/arch/attributes.h>
+#include <pxr/base/arch/math.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/layer.h>
@@ -15,7 +20,35 @@
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
+// POD state is valid even before C++ dynamic initialization. Check the
+// real upstream registration macros, priorities and shutdown execution.
+static int ctor_trace;
+static int dtor_trace;
+static bool stage_ready;
+ARCH_CONSTRUCTOR(ovdb_arch_ctor_late, 20) { ctor_trace = ctor_trace * 10 + 2; }
+ARCH_CONSTRUCTOR(ovdb_arch_ctor_early, 10) { ctor_trace = ctor_trace * 10 + 1; }
+ARCH_DESTRUCTOR(ovdb_arch_dtor_early, 10) {
+    dtor_trace = dtor_trace * 10 + 1;
+    if (stage_ready) {
+        if (dtor_trace != 21) std::abort();
+        std::fputs("OVDB_SDK_ARCH_INIT_OK\n", stdout);
+        std::fflush(stdout);
+    }
+}
+ARCH_DESTRUCTOR(ovdb_arch_dtor_late, 20) { dtor_trace = dtor_trace * 10 + 2; }
+
 int main() {
+    if (ctor_trace != 12) {
+        std::cerr << "OpenUSD constructor priority/retention failure: " << ctor_trace << std::endl;
+        return 7;
+    }
+    for (unsigned bit = 0; bit < 64; ++bit) {
+        volatile uint64_t value = uint64_t{1} << bit;
+        if (ArchCountTrailingZeros(value) != static_cast<int>(bit)) {
+            std::cerr << "OpenUSD 64-bit trailing-zero failure at bit " << bit << std::endl;
+            return 8;
+        }
+    }
     TfErrorMark errors;
     std::cerr << "SDK probe: Sdf file format" << std::endl;
     if (!SdfFileFormat::FindByExtension("usda")) return 2;
@@ -39,6 +72,7 @@ int main() {
         for (const auto& error : errors) std::cerr << error.GetCommentary() << std::endl;
         return 6;
     }
+    stage_ready = true;
     std::cout << "OVDB_SDK_STAGE_OK" << std::endl;
     return 0;
 }

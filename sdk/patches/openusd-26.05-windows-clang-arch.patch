@@ -1,0 +1,93 @@
+diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
+--- a/pxr/base/arch/attributes.h
++++ b/pxr/base/arch/attributes.h
+@@ -286,7 +286,8 @@
+     };                                                                         \
+     static void _name()
+ 
+-#elif defined(ARCH_COMPILER_GCC) || defined(ARCH_COMPILER_CLANG)
++#elif (defined(ARCH_COMPILER_GCC) || defined(ARCH_COMPILER_CLANG)) && \
++      !defined(ARCH_OS_WINDOWS)
+ 
+ // The used attribute is required to prevent these apparently unused functions
+ // from being removed by the linker.
+@@ -302,14 +303,26 @@
+ #    include "pxr/base/arch/api.h"
+     
+ // Entry for a constructor/destructor in the custom section.
+-    __declspec(align(16))
+-    struct Arch_ConstructorEntry {
++    struct __declspec(align(16)) Arch_ConstructorEntry {
+         typedef void (__cdecl *Type)(void);
+         Type function;
+         unsigned int version:24;    // USD version
+         unsigned int priority:8;    // Priority of function
+     };
+ 
++// Each entry must occupy exactly one aligned PE section slot.
++static_assert(sizeof(Arch_ConstructorEntry) == 16 &&
++              alignof(Arch_ConstructorEntry) == 16,
++              "Unexpected Windows constructor entry layout");
++
++// clang-cl can eliminate the unused MSVC retention workaround under
++// optimization. Keep each actual COFF record, not only its callback.
++#   if defined(ARCH_COMPILER_CLANG)
++#       define _ARCH_COFF_KEEP __attribute__((used))
++#   else
++#       define _ARCH_COFF_KEEP
++#   endif
++
+ // Declare the special sections.
+ #   pragma section(".pxrctor", read)
+ #   pragma section(".pxrdtor", read)
+@@ -329,7 +342,7 @@
+ #   define ARCH_CONSTRUCTOR(_name, _priority)                                  \
+     static void _name();                                                       \
+     namespace {                                                                \
+-    __declspec(allocate(".pxrctor"))                                           \
++    __declspec(allocate(".pxrctor")) _ARCH_COFF_KEEP                                           \
+     static const Arch_ConstructorEntry                                         \
+     _ARCH_CAT_NOEXPAND(arch_ctor_, _name) = {                                  \
+         reinterpret_cast<Arch_ConstructorEntry::Type>(&_name),                 \
+@@ -348,7 +361,7 @@
+ #   define ARCH_DESTRUCTOR(_name, _priority)                                   \
+     static void _name();                                                       \
+     namespace {                                                                \
+-    __declspec(allocate(".pxrdtor"))                                           \
++    __declspec(allocate(".pxrdtor")) _ARCH_COFF_KEEP                                           \
+     static const Arch_ConstructorEntry                                         \
+     _ARCH_CAT_NOEXPAND(arch_dtor_, _name) = {                                  \
+         reinterpret_cast<Arch_ConstructorEntry::Type>(&_name),                 \
+diff --git a/pxr/base/arch/math.h b/pxr/base/arch/math.h
+--- a/pxr/base/arch/math.h
++++ b/pxr/base/arch/math.h
+@@ -121,7 +121,8 @@
+ {
+ #if defined(ARCH_COMPILER_GCC) || defined(ARCH_COMPILER_CLANG) && \
+     !defined(ARCH_OS_WASM_VM)
+-    return __builtin_ctzl(x);
++    // Windows uses LLP64: unsigned long is only 32 bits.
++    return __builtin_ctzll(x);
+ #elif defined(ARCH_COMPILER_MSVC)
+     unsigned long index;
+     _BitScanForward64(&index, x);
+diff --git a/cmake/defaults/gccclangshareddefaults.cmake b/cmake/defaults/gccclangshareddefaults.cmake
+--- a/cmake/defaults/gccclangshareddefaults.cmake
++++ b/cmake/defaults/gccclangshareddefaults.cmake
+@@ -15,7 +15,15 @@
+ # mismatches. In order for us to catch these issues on all platforms we enable 
+ # the warning for mismatched-tags
+ # here for all GCC/Clang builds.
+-set(_PXR_GCC_CLANG_SHARED_CXX_FLAGS "${_PXR_GCC_CLANG_SHARED_CXX_FLAGS} -Wall -Wformat-security -Wmismatched-tags")
++# clang-cl interprets bare -Wall as /Wall (-Weverything), not Clang -Wall.
++if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND
++    CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
++    set(_PXR_WALL "/clang:-Wall")
++else()
++    set(_PXR_WALL "-Wall")
++endif()
++set(_PXR_GCC_CLANG_SHARED_CXX_FLAGS "${_PXR_GCC_CLANG_SHARED_CXX_FLAGS} ${_PXR_WALL} -Wformat-security -Wmismatched-tags")
++unset(_PXR_WALL)
+ 
+ # Errors are warnings in strict build mode.
+ if (${PXR_STRICT_BUILD_MODE})

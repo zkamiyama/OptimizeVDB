@@ -159,3 +159,25 @@ def test_openusd_clang_cl_warning_patch(tmp_path):
         tmp_path, build_sdk.SPEC / "patches/openusd-26.05-clang-cl-warnings.patch")
     result = subprocess.run(args, check=True, capture_output=True, text=True)
     assert "OVDB_OPENUSD_WARNING_FLAGS_OK" in result.stdout
+
+
+def test_openusd_arch_patch_context_and_runtime_checks():
+    patch = (build_sdk.SPEC / "patches/openusd-26.05-windows-clang-arch.patch").read_text(encoding="utf-8")
+    assert "+      !defined(ARCH_OS_WINDOWS)" in patch
+    assert "+    return __builtin_ctzll(x);" in patch
+    assert 'define _ARCH_COFF_KEEP __attribute__((used))' in patch
+    assert 'allocate(".pxrctor")) _ARCH_COFF_KEEP' in patch
+    assert 'allocate(".pxrdtor")) _ARCH_COFF_KEEP' in patch
+    assert 'set(_PXR_WALL "/clang:-Wall")' in patch
+    stage = (build_sdk.SPEC / "probe/stage.cpp").read_text(encoding="utf-8")
+    assert "ctor_trace != 12" in stage and "dtor_trace != 21" in stage
+    assert "bit < 64" in stage and "ArchCountTrailingZeros(value)" in stage
+
+
+def test_cross_openusd_collects_independent_ninja_errors(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(build_sdk, "run", lambda *args, **kwargs: calls.append(args))
+    build_sdk.configure(tmp_path, tmp_path / "src", "usd-build", 4, [],
+                        first_targets=("usdVol",), keep_going=True)
+    assert calls[1][-5:] == ("--target", "usdVol", "--", "-k", "0")
+    assert calls[2][-3:] == ("--", "-k", "0")

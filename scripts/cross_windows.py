@@ -386,7 +386,8 @@ def qualify(archive_path, expected_digest, expected_key):
         result=run(PAYLOAD/"tests"/name,env=env,cwd=runtime,capture=True)
         print(result.stdout,result.stderr,flush=True)
         if name==artifact.PROBES[0]:
-            require("OVDB_SDK_STAGE_OK" in result.stdout,"USD stage probe failed")
+            require(all(marker in result.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK")),
+                    "USD stage/ordered constructor and destructor probe failed")
     app_env=os.environ.copy()
     app_env.update(OPTIMIZEVDB_WORKER=str(runtime/artifact.WORKERS[0]),
                    OPTIMIZEVDB_RENDERER=str(runtime/artifact.WORKERS[1]),
