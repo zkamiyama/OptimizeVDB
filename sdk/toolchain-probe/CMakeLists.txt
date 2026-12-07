@@ -58,4 +58,9 @@ target_compile_options(ovdb-toolchain-dll PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:/W3;/wd4003;/wd4244;/wd4305;/wd4267;/wd4506;/wd4091;/wd4273;/wd4180;/wd4334>")
 add_executable(ovdb-toolchain-probe main.cpp probe.rc)
 target_compile_features(ovdb-toolchain-probe PRIVATE cxx_std_20)
-target_link_libraries(ovdb-toolchain-probe PRIVATE ovdb-toolchain-dll)
+# Exact spellings which failed in the first OpenUSD arch DLL link.
+# main.cpp additionally requests Shlwapi.lib via a COFF /DEFAULTLIB directive.
+if(NOT OVDB_SDK_LIBRARY_OVERLAY)
+  message(FATAL_ERROR "Gate 0 requires the derived Windows SDK library view")
+endif()
+target_link_libraries(ovdb-toolchain-probe PRIVATE ovdb-toolchain-dll Ws2_32.lib Dbghelp.lib)

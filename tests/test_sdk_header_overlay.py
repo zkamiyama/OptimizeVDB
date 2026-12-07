@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from scripts.sdk_header_overlay import header_overlay
+from scripts.sdk_header_overlay import header_overlay, library_overlay
 
 VERSIONS = {"crt": "14.44", "windows_sdk": "10.0.26100"}
 
@@ -106,3 +106,68 @@ def test_clang_cl_pch_case_lookup(tmp_path):
     assert (tmp_path / "probe.pch").stat().st_size > 0
     # COFF x86-64 machine field, no Windows SDK or linker needed in this test.
     assert (tmp_path / "use.obj").read_bytes()[:2] == b"\x64\x86"
+
+
+def fixture_libraries(tmp_path):
+    sdk = tmp_path / "SDK tree"
+    crt = sdk / "VC/Tools/MSVC" / VERSIONS["crt"] / "lib/x64"
+    ucrt = sdk / "Windows Kits/10/Lib" / VERSIONS["windows_sdk"] / "ucrt/x64"
+    um = sdk / "Windows Kits/10/Lib" / VERSIONS["windows_sdk"] / "um/x64"
+    for directory in (crt, ucrt, um):
+        directory.mkdir(parents=True)
+    return sdk, crt, ucrt, um
+
+
+def test_library_overlay_covers_only_target_sdk_paths(tmp_path):
+    sdk, crt, ucrt, um = fixture_libraries(tmp_path)
+    for path in (crt / "vcruntime.lib", ucrt / "ucrt.lib", um / "ws2_32.lib"):
+        path.write_bytes(b"fixture")
+    overlay = library_overlay(sdk, VERSIONS)
+    assert overlay == library_overlay(sdk, VERSIONS)
+    doc = json.loads(overlay)
+    assert doc["case-sensitive"] is False
+    assert doc["use-external-names"] is True
+    assert {node["name"] for node in doc["roots"]} == {
+        str(path.resolve()) for path in (crt, ucrt, um)}
+    assert (um / "ws2_32.lib").read_bytes() == b"fixture"
+    if (um / "Ws2_32.lib").exists():
+        pytest.skip("Host filesystem is already case-insensitive")
+    (um / "Ws2_32.lib").write_bytes(b"collision")
+    with pytest.raises(RuntimeError, match="Ambiguous SDK library case"):
+        library_overlay(sdk, VERSIONS)
+
+
+def test_lld_explicit_and_defaultlib_case_lookup(tmp_path):
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Exercise Linux-to-Windows path semantics")
+    clang, lld, ar = [shutil.which(name) for name in ("clang-cl", "lld-link", "llvm-ar")]
+    if not all((clang, lld, ar)):
+        pytest.skip("LLVM host tools unavailable; Gate 0 uses the pinned real SDK")
+    sdk, _, _, um = fixture_libraries(tmp_path)
+    sources = {
+        "a": "int a(void){return 31;}\n",
+        "b": "int b(void){return 11;}\n",
+        "main": '#pragma comment(lib, "Dbghelp.lib")\n'
+                "int a(void); int b(void); int entry(void){return a()+b();}\n",
+    }
+    for name, source in sources.items():
+        (tmp_path / f"{name}.c").write_text(source, encoding="utf-8")
+        subprocess.run([clang, "--target=x86_64-pc-windows-msvc", "/nologo", "/c",
+                        "/O2", "/Zl", f"/Fo{name}.obj", f"{name}.c"],
+                       cwd=tmp_path, check=True, capture_output=True)
+    for name, lib in (("a", "ws2_32.lib"), ("b", "dbghelp.lib")):
+        subprocess.run([ar, "rc", str(um / lib), f"{name}.obj"], cwd=tmp_path, check=True)
+    view = tmp_path / "library view.json"
+    view.write_bytes(library_overlay(sdk, VERSIONS))
+    base = [lld, "/nologo", "/entry:entry", "/subsystem:console",
+            "/nodefaultlib:libcmt", f"/libpath:{um}", "main.obj", "Ws2_32.lib"]
+    failed = subprocess.run(base + ["/out:before.exe"], cwd=tmp_path,
+                            capture_output=True, text=True)
+    assert failed.returncode != 0
+    assert "Ws2_32.lib" in failed.stderr and "Dbghelp.lib" in failed.stderr
+    subprocess.run(base + [f"/vfsoverlay:{view}", "/out:after.exe"],
+                   cwd=tmp_path, check=True, capture_output=True, text=True)
+    assert (tmp_path / "after.exe").read_bytes()[:2] == b"MZ"
+    # No global case-insensitivity, fake SDK binaries or physical aliases.
+    assert not (um / "Ws2_32.lib").exists()
+    assert not (um / "Dbghelp.lib").exists()

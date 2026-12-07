@@ -20,13 +20,14 @@ import tempfile
 import urllib.request
 
 from scripts import build_sdk as sdk, sdk_layout, cross_artifact as artifact
-from scripts.sdk_header_overlay import header_overlay
+from scripts.sdk_header_overlay import header_overlay, library_overlay
 
 ROOT = sdk.ROOT
 BUILD = ROOT / "build"
 SDK = BUILD / "sdk-cross-win64"
 SYSROOT = BUILD / "xwin"
 HEADER_OVERLAY = BUILD / "windows-sdk-headers.vfs.json"
+LIBRARY_OVERLAY = BUILD / "windows-sdk-libraries.vfs.json"
 PAYLOAD = BUILD / "cross-windows"
 ARCHIVE = BUILD / "cross-windows.tar"
 QUALIFIED = BUILD / "cross-qualified.json"
@@ -120,8 +121,10 @@ def setup_sysroot():
     # Generate a derived compiler-only view after checking the unchanged SDK.
     # Do not put the view inside the fingerprinted sysroot or transfer it.
     HEADER_OVERLAY.write_bytes(header_overlay(SYSROOT, versions))
+    LIBRARY_OVERLAY.write_bytes(library_overlay(SYSROOT, versions))
     values={"OVDB_XWIN_ROOT":str(SYSROOT), "OVDB_XWIN_FINGERPRINT":fingerprint,
             "OVDB_SDK_HEADER_OVERLAY":str(HEADER_OVERLAY),
+            "OVDB_SDK_LIBRARY_OVERLAY":str(LIBRARY_OVERLAY),
             "WindowsSdkDir":str(windows)+"/", "WindowsSDKVersion":versions["windows_sdk"],
             "OVDB_LLVM_BIN":str(llvm_bin())}
     print(json.dumps({"xwin":XWIN_SHA256,"versions":versions,"sysroot_sha256":fingerprint}),flush=True)
@@ -254,6 +257,11 @@ def compiler_identity():
             "Missing generated Windows SDK header view; run sysroot first")
     require(overlay.read_bytes()==header_overlay(root, versions),
             "Windows SDK header view does not match verified sysroot")
+    libs=Path(os.environ["OVDB_SDK_LIBRARY_OVERLAY"])
+    require(libs.resolve()==LIBRARY_OVERLAY.resolve() and libs.is_file(),
+            "Missing generated Windows SDK library view; run sysroot first")
+    require(libs.read_bytes()==library_overlay(root, versions),
+            "Windows SDK library view does not match verified sysroot")
     tools={}
     for name in LLVM_TOOLS:
         path=check_llvm_tool(name)
@@ -272,7 +280,8 @@ def compiler_identity():
             "packages":packages,"cpu_baseline":TOOLCHAIN_PIN["cpu_baseline"],
             "llvm":TOOLCHAIN_PIN["llvm"],"llvm_archive_sha256":TOOLCHAIN_PIN["llvm_sha256"],
             "xwin":XWIN_SHA256,"sysroot_sha256":fp,
-            "header_lookup":"sdk-only-case-insensitive-vfs-v1",**versions}
+            "header_lookup":"sdk-only-case-insensitive-vfs-v1",
+            "library_lookup":"sdk-only-case-insensitive-lld-vfs-v1",**versions}
 
 
 def build_identity():
@@ -327,7 +336,8 @@ def produce(jobs):
     launcher=SDK/"launcher-build"
     run("cmake","-S",ROOT/"packaging/launcher","-B",launcher,"-G","Ninja",
         "-DCMAKE_BUILD_TYPE=Release",f"-DCMAKE_TOOLCHAIN_FILE={ROOT/'sdk/toolchains/windows-clang.cmake'}",
-        f"-DOVDB_SDK_HEADER_OVERLAY={os.environ['OVDB_SDK_HEADER_OVERLAY']}")
+        f"-DOVDB_SDK_HEADER_OVERLAY={os.environ['OVDB_SDK_HEADER_OVERLAY']}",
+        f"-DOVDB_SDK_LIBRARY_OVERLAY={os.environ['OVDB_SDK_LIBRARY_OVERLAY']}")
     run("cmake","--build",launcher,"--parallel",jobs)
     if PAYLOAD.exists():
         shutil.rmtree(PAYLOAD)
