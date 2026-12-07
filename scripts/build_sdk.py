@@ -330,7 +330,7 @@ def diagnostic_excerpt(text, limit=18):
     return "\n".join(lines[i][:2000] for i in sorted(selected))
 
 
-def run_cross_vcpkg(root, command, env):
+def run_cross_vcpkg(root, command, env, *, report_path=None, buildtrees=None, write_summary=True):
     print("+ " + ascii([str(a) for a in command]), flush=True)
     failures = {}
     with subprocess.Popen([str(a) for a in command], cwd=ROOT, env=env,
@@ -347,8 +347,11 @@ def run_cross_vcpkg(root, command, env):
         {"port": port, "triplet": target, "status": status}
         for (port, target), status in failures.items()
     ]}
-    (root / "vcpkg-result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
+    report_path = report_path or root / "vcpkg-result.json"
+    buildtrees = buildtrees or root / "src/vcpkg/buildtrees"
+    report["diagnostics"] = []
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if write_summary and os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             summary.write("\n## Windows dependency gate\n\n")
             summary.write(f"vcpkg exit code: {code}\n\n")
@@ -359,7 +362,7 @@ def run_cross_vcpkg(root, command, env):
         for (port, target), status in failures.items():
             if status.startswith("CASCADED"):
                 continue
-            directory = root / "src/vcpkg/buildtrees" / port
+            directory = buildtrees / port
             print(f"\n=== Actual compiler/configure diagnostics: {port}:{target} ({status}) ===",
                   flush=True)
             candidates = sorted(
@@ -375,7 +378,16 @@ def run_cross_vcpkg(root, command, env):
                 excerpt = diagnostic_excerpt(path.read_text(encoding="utf-8", errors="replace"))
                 if excerpt:
                     print(f"--- {path.name} ---\n{excerpt}", flush=True)
+                    # The machine report contains bounded diagnostics, not raw logs,
+                    # compiler inputs, SDK contents or binary artifacts.
+                    errors = [line[:1000] for line in excerpt.splitlines()
+                              if DIAGNOSTIC.search(line)]
+                    if errors:
+                        report["diagnostics"].append({"port": port, "triplet": target,
+                            "log": path.name, "errors": errors[-18:]})
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         raise subprocess.CalledProcessError(code or 1, command)
+    return report
 
 
 def prepare_dependencies(root, jobs):

@@ -1,0 +1,100 @@
+name: Windows isolated dependency diagnostics
+on:
+  push:
+    branches: [dev/bootstrap]
+    paths:
+      - 'sdk/**'
+      - 'scripts/build_sdk.py'
+      - 'scripts/cross_windows.py'
+      - 'scripts/cross_dependency_matrix.py'
+      - 'pixi.toml'
+      - 'pixi.lock'
+      - '.github/workflows/windows-dependency-matrix.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIXI_LOCKED: 'true'
+
+concurrency:
+  group: windows-dependency-diagnostics-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated:
+    name: Isolated ports (shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    env:
+      WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require authorized SDK use
+        run: test "$WINDOWS_SDK_ACCEPT_LICENSE" = true
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+          cache: false
+      - name: Install locked host tools
+        run: pixi install --locked -e cross-build
+      - name: Install host build utilities
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config zip unzip curl bison flex nasm
+      - name: Verify pinned LLVM
+        run: pixi run -e cross-build python -m scripts.cross_windows llvm
+      - name: Fetch pinned authorized SDK locally
+        run: pixi run -e cross-build python -m scripts.cross_windows sysroot
+      - name: Validate plan and build individual dependency closures
+        run: pixi run -e cross-build python -m scripts.cross_dependency_matrix shard --index ${{ matrix.shard }} --jobs 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-deps-shard-${{ matrix.shard }}
+          path: build/dependency-reports/shard-${{ matrix.shard }}.json
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: warn
+  aggregate:
+    name: Collect all independent dependency results
+    needs: isolated
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+          cache: false
+      - run: pixi install --locked -e cross-build
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: windows-deps-shard-*
+          merge-multiple: true
+          path: build/incoming-dependency-reports
+      - name: Validate complete coverage and aggregate diagnostics
+        run: pixi run -e cross-build python -m scripts.cross_dependency_matrix aggregate --reports build/incoming-dependency-reports --sha "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-dependency-diagnostics
+          path: |
+            build/dependency-reports/aggregate.json
+            build/dependency-reports/aggregate.md
+          retention-days: 7
+          if-no-files-found: warn
