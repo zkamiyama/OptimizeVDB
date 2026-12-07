@@ -1,96 +1,160 @@
 name: Native SDK proof (Windows)
 on:
-  push:
-    branches: ['**']
-    paths: ['.gitattributes', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'optimizevdb/**', 'renderer/**', 'native/**', 'CMakeLists.txt', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/python_runtime.py', 'scripts/build_config.py', 'scripts/package_environment.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'scripts/render_smoke.py', 'tests/**', 'pixi.toml', 'pixi.lock', '.github/workflows/native-sdk.yml']
   workflow_dispatch:
-
+  workflow_call:
+    inputs:
+      rc_tag:
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: native-sdk-${{ github.ref }}
+  group: windows-cross-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  windows-sdk:
-    runs-on: windows-2022
+  cross-build:
+    name: Linux to Windows x64 (Clang-cl / LLD)
+    runs-on: ubuntu-24.04
     timeout-minutes: 355
+    env:
+      WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE }}
+      SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED }}
+      RC_TAG: ${{ inputs.rc_tag }}
+    outputs:
+      key: ${{ steps.identity.outputs.key }}
+      archive_sha256: ${{ steps.archive.outputs.sha256 }}
+      artifact_name: ${{ steps.archive.outputs.name }}
+      cache_hit: ${{ steps.runtime-cache.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           run-install: false
           cache: false
-      - name: Resolve Python GUI and SDK build tools (no Pixi OpenUSD/OpenVDB)
-        run: pixi install -e sdk-package
-      - name: Verify staging and process isolation before native build
-        run: pixi run -e sdk-package python -m pytest -q tests/test_sdk_layout.py tests/test_package_plugins.py tests/test_package_environment.py tests/test_worker_process.py tests/test_renderer_build.py tests/test_sdk_backport.py
-      - name: Identify exact native SDK inputs
-        id: sdk-key
-        shell: pwsh
+      - name: Resolve host-only build tools
+        run: pixi install -e cross-build
+      - name: Test cross artifact and existing SDK contracts
+        run: pixi run -e cross-build python -m pytest -q tests/test_cross_artifact.py tests/test_sdk_layout.py tests/test_sdk_backport.py tests/test_renderer_build.py
+      - name: Require owner approval for SDK use and binary transfer
+        shell: bash
         run: |
-          pixi run -e sdk-package python -c "from scripts.build_sdk import sdk_identity; import os; open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8').write('fingerprint=' + sdk_identity()['fingerprint'] + '\n')"
-      # No remote binary cache until the repository owner has reviewed the
-      # SDK redistribution terms. No installers, proprietary GPU SDKs or
-      # credentials are cached. Exact-key only, never a stale fallback.
+          set -euo pipefail
+          if [[ -n "$RC_TAG" ]]; then
+            echo "::error::Windows cross SDK RC requires the updated dependency/source redistribution review; no release is allowed yet"
+            exit 1
+          fi
+          if [[ "$WINDOWS_SDK_ACCEPT_LICENSE" != true ]]; then
+            echo "::error::Review Microsoft SDK terms and set WINDOWS_SDK_ACCEPT_LICENSE=true in repository Actions variables"
+            exit 1
+          fi
+          if [[ "$SDK_CACHE_APPROVED" != true ]]; then
+            echo "::error::Review runtime binary redistribution and set SDK_CACHE_APPROVED=true before cross-runner transfer"
+            exit 1
+          fi
+      - name: Install Linux LLVM host toolchain
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 llvm-18-tools build-essential autoconf automake libtool pkg-config zip unzip curl bison flex nasm
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Fetch authorized xwin sysroot (never cached or uploaded)
+        run: pixi run -e cross-build python -m scripts.cross_windows sysroot
+      - name: Identify compiler, exact sysroot and native inputs
+        id: identity
+        shell: bash
+        run: |
+          key=$(pixi run -e cross-build python -m scripts.cross_windows key)
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
-        id: sdk-cache
-        if: vars.SDK_CACHE_APPROVED == 'true'
+        id: runtime-cache
         with:
           path: |
-            build/sdk/deps
-            build/sdk/install
-            build/sdk/sdk-build.json
-          key: native-sdk-windows-x64-${{ steps.sdk-key.outputs.fingerprint }}
-      - name: Build or reuse pinned SDK and prove relocated USD Stage
-        run: pixi run -e sdk-package python -m scripts.build_sdk prepare --jobs 3
-      - uses: actions/cache/save@v4
-        if: vars.SDK_CACHE_APPROVED == 'true' && steps.sdk-cache.outputs.cache-hit != 'true'
+            build/cross-windows
+            build/cross-qualified.json
+          key: qualified-windows-cross-v1-${{ steps.identity.outputs.key }}
+          enableCrossOsArchive: true
+      - name: Require cached target qualification
+        if: steps.runtime-cache.outputs.cache-hit == 'true'
+        run: test -f build/cross-qualified.json
+      - name: Cross compile or reuse OpenVDB, OpenUSD, hdCycles, workers, probes and launchers
+        run: pixi run -e cross-build python -m scripts.cross_windows build --jobs 4
+      - name: Seal transfer archive (no Microsoft development SDK or installer)
+        id: archive
+        shell: bash
+        run: |
+          hash=$(pixi run -e cross-build python -m scripts.cross_windows archive)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+          echo "sha256=$hash" >> "$GITHUB_OUTPUT"
+          echo "name=windows-cross-${{ steps.identity.outputs.key }}-attempt-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
         with:
-          path: |
-            build/sdk/deps
-            build/sdk/install
-            build/sdk/sdk-build.json
-          key: native-sdk-windows-x64-${{ steps.sdk-key.outputs.fingerprint }}
-      - name: Identify renderer inputs
-        id: renderer-key
-        run: pixi run -e sdk-package python -c "from scripts.build_sdk import renderer_identity, DEFAULT; import os; open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8').write('fingerprint=' + renderer_identity(DEFAULT.resolve())['fingerprint'] + '\n')"
-      - uses: actions/cache/restore@v4
-        id: renderer-cache
-        if: vars.SDK_CACHE_APPROVED == 'true'
-        with:
-          path: |
-            build/renderer-sdk-CPU
-            build/sdk/renderer-build.json
-          key: native-sdk-renderer-windows-x64-${{ steps.renderer-key.outputs.fingerprint }}
-      - name: Build optimizer and hdCycles with the same SDK, then real CPU proof
-        run: pixi run -e sdk-package python -m scripts.build_sdk build --jobs 4
-      - uses: actions/cache/save@v4
-        if: vars.SDK_CACHE_APPROVED == 'true' && steps.renderer-cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            build/renderer-sdk-CPU
-            build/sdk/renderer-build.json
-          key: native-sdk-renderer-windows-x64-${{ steps.renderer-key.outputs.fingerprint }}
-      - name: Build and test actual Inno Setup installer from the verified SDK tree
-        env:
-          OPTIMIZEVDB_TRACE_RENDER: '1'
-          OPTIMIZEVDB_CI_BACKTRACE: '1'
-        run: pixi run -e sdk-package python -m scripts.package --sdk-runtime build/sdk/runtime --installer-smoke
+          name: ${{ steps.archive.outputs.name }}
+          path: build/cross-windows.tar
+          compression-level: 1
+          retention-days: 30
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-native-sdk-evidence
+          name: windows-cross-build-report-attempt-${{ github.run_attempt }}
           path: |
-            build/sdk/sdk-build.json
-            build/sdk/renderer-build.json
-            build/sdk/deps/vcpkg/status
+            build/cross-windows/cross-manifest.json
+            build/sdk-cross-win64/sdk-build.json
+            build/sdk-cross-win64/renderer-build.json
+            build/sdk-cross-win64/deps/vcpkg/status
+            pixi.lock
+          if-no-files-found: warn
+          retention-days: 7
+  windows-verify-package:
+    name: Windows execution and Inno packaging (no C++ compiler)
+    needs: cross-build
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      NATIVE_KEY: ${{ needs.cross-build.outputs.key }}
+      ARCHIVE_SHA256: ${{ needs.cross-build.outputs.archive_sha256 }}
+      OPTIMIZEVDB_TRACE_RENDER: '1'
+      OPTIMIZEVDB_CI_BACKTRACE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+          cache: false
+      - name: Resolve Python, Qt and redistributable VC runtime only
+        run: pixi install -e cross-test
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.cross-build.outputs.artifact_name }}
+          path: build/incoming
+      - name: Validate PE imports, run USD Stage probe, C++ roundtrip, Python suite, benchmark and real CPU render
+        shell: bash
+        run: pixi run -e cross-test python -m scripts.cross_windows qualify --archive build/incoming/cross-windows.tar --sha256 "$ARCHIVE_SHA256" --key "$NATIVE_KEY"
+      - name: Package prebuilt launchers and runtime; test actual Inno install and uninstall
+        run: pixi run -e cross-test python -m scripts.package --sdk-runtime build/sdk/runtime --launchers build/cross-windows/launchers --installer-smoke
+      - name: Bind successful target execution and installer proof to exact cross artifact
+        run: pixi run -e cross-test python -m scripts.cross_windows record-installer
+      - uses: actions/cache/save@v4
+        if: needs.cross-build.outputs.cache_hit != 'true'
+        with:
+          path: |
+            build/cross-windows
+            build/cross-qualified.json
+          key: qualified-windows-cross-v1-${{ needs.cross-build.outputs.key }}
+          enableCrossOsArchive: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-cross-qualification-attempt-${{ github.run_attempt }}
+          path: |
+            build/cross-qualified.json
+            build/cross-windows/cross-manifest.json
             sdk-render-smoke.json
             sdk-runtime-report.json
+            benchmark.json
             dist/package-report.json
             dist/OptimizeVDB/notices/*.json
             pixi.lock
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 30

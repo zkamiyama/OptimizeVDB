@@ -119,7 +119,7 @@ def prepare(dest=DEFAULT):
     return dest
 
 
-def stage(app):
+def stage(app, launchers=None):
     runtime = prepare()
     shutil.copytree(runtime, app / "python")
     verify(app / "python")
@@ -127,15 +127,16 @@ def stage(app):
     shutil.copytree(source, app / "app" / "optimizevdb",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copy2(ROOT / "packaging/portable_entry.py", app / "app/portable_entry.py")
-    launcher = ROOT / "build/launcher"
-    if not shutil.which("clang-cl") or not shutil.which("lld-link"):
-        raise RuntimeError("LLVM clang-cl and lld-link are required for the Windows launcher")
-    subprocess.run(["cmake", "-S", str(ROOT / "packaging/launcher"), "-B", str(launcher),
-                    "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                    "-DCMAKE_CXX_COMPILER=clang-cl", "-DCMAKE_LINKER_TYPE=LLD"], check=True)
-    subprocess.run(["cmake", "--build", str(launcher), "--parallel", "2"], check=True)
+    # The packaging host never invokes a C++ compiler.
+    if launchers is None:
+        raise RuntimeError("Supply the prebuilt Windows launchers (--launchers)")
+    from scripts.windows_dependencies import read_imports
     for name in ("OptimizeVDB.exe", "OptimizeVDB-cli.exe"):
-        shutil.copy2(launcher / name, app / name)
+        binary=Path(launchers)/name
+        if not binary.is_file():
+            raise RuntimeError(f"Missing prebuilt launcher: {binary}")
+        read_imports(binary)
+        shutil.copy2(binary, app / name)
 
 
 if __name__ == "__main__":

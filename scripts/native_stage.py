@@ -200,6 +200,9 @@ def stage_native(app,renderer_dir,renderer_prefix,sdk_runtime=None):
         for source in (ROOT/"sdk/sources.json",ROOT/"sdk/vcpkg.json",ROOT/"build/sdk/deps/vcpkg/status"):
             shutil.copy2(source,notices/("vcpkg-status.txt" if source.name=="status" else source.name))
         shutil.copytree(ROOT/"build/sdk/install/ovdb-notices",notices/"sdk-licenses")
+        cross=ROOT/"build/sdk/cross-notices"
+        if cross.is_dir():
+            shutil.copytree(cross,notices/"cross-build")
     for filename in ("build-vc-runtime-report.json","package-vc-runtime-report.json"):
         report=app/"renderer"/filename
         if report.is_file():

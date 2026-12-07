@@ -29,7 +29,7 @@ def run(*args,env=None,cwd=ROOT,capture=False):
 from scripts.native_stage import digest, stage_usd_plugins, stage_worker, stage_native
 
 
-def stage(renderer_dir,renderer_prefix,sdk_runtime=None,*,portable=False,native_bundle=None):
+def stage(renderer_dir,renderer_prefix,sdk_runtime=None,*,portable=False,native_bundle=None,launchers=None):
     DIST.mkdir(exist_ok=True)
     app=DIST/"OptimizeVDB"
     if app.exists():
@@ -37,7 +37,7 @@ def stage(renderer_dir,renderer_prefix,sdk_runtime=None,*,portable=False,native_
     if portable:
         from scripts.python_runtime import stage as stage_python
         app.mkdir()
-        stage_python(app)
+        stage_python(app,launchers)
     else:
         run(sys.executable,"-m","PyInstaller","--noconfirm","--distpath",DIST,
             "--workpath",ROOT/"build/pyinstaller",ROOT/"packaging/OptimizeVDB.spec")
@@ -284,13 +284,18 @@ def main():
     p.add_argument("--rc-tag", default="", help="Versioned RC installer filenames and Debian prerelease version")
     p.add_argument("--sdk-runtime",type=Path,help="Use the verified Windows source-built SDK runtime")
     p.add_argument("--native-bundle",type=Path,help="Use a qualified, separately built native runtime")
-    p.add_argument("--legacy-windows",action="store_true",help="Explicit migration fallback: PyInstaller plus NSIS")
+    p.add_argument("--legacy-windows",action="store_true",help="Explicit local migration fallback: PyInstaller plus NSIS")
+    p.add_argument("--launchers",type=Path,help="Already cross-built Windows GUI and CLI launchers")
     a=p.parse_args()
     if a.sdk_runtime and a.native_bundle:
         p.error("Choose exactly one native runtime provider")
     if a.legacy_windows and (os.name!="nt" or a.rc_tag):
         p.error("Legacy Windows packaging is a development comparison only")
     portable=os.name=="nt" and not a.legacy_windows
+    if portable and not a.launchers:
+        p.error("Windows packaging consumes prebuilt launchers; --launchers is required")
+    if a.rc_tag and os.name=="nt":
+        p.error("Windows cross-SDK RC requires the updated redistribution review before release")
     if a.sdk_runtime:
         if os.name!="nt" or a.rc_tag:
             p.error("SDK proof is Windows development-only until the release dependency review is updated")
@@ -306,6 +311,10 @@ def main():
                 proof.get("volume_signal",0)<=.01 or proof.get("lossless_max_abs",1)>=.005 or
                 not proof.get("live_scene_index")):
             p.error("SDK CPU proof is missing, failed, or belongs to a different runtime")
+        if portable:
+            expected_launchers={name:digest(a.launchers/name) for name in ("OptimizeVDB.exe","OptimizeVDB-cli.exe")}
+            if proof.get("launcher_sha256")!=expected_launchers:
+                p.error("Windows launchers must be the exact qualified cross artifacts")
     release_version=VERSION
     if a.rc_tag:
         from scripts.rc_release import validate_tag
@@ -314,7 +323,8 @@ def main():
         p.error("--resolve-linux-build-deps requires Linux")
     app=stage(a.renderer_dir.resolve(),a.renderer_prefix.resolve(),
               a.sdk_runtime.resolve() if a.sdk_runtime else None,portable=portable,
-              native_bundle=a.native_bundle.resolve() if a.native_bundle else None)
+              native_bundle=a.native_bundle.resolve() if a.native_bundle else None,
+              launchers=a.launchers.resolve() if a.launchers else None)
     if sys.platform.startswith("linux"):
         installer=linux_package(app,resolve_build_deps=a.resolve_linux_build_deps,release_version=release_version)
         smoke(app)

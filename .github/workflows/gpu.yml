@@ -21,15 +21,12 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
-        with:
-          arch: x64
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           run-install: false
           cache: false
       - name: Build with selected backend
+        if: runner.os != 'Windows'
         shell: bash
         env:
           BACKEND: ${{ inputs.backend }}
@@ -40,15 +37,32 @@ jobs:
             pixi run --manifest-path renderer/pixi.toml build --backends CPU "$BACKEND"
           fi
       - run: pixi run -e desktop build
+        if: runner.os != 'Windows'
       - name: Real device render and numerical checks
+        if: runner.os != 'Windows'
         shell: bash
         env:
           BACKEND: ${{ inputs.backend }}
         run: |
           export OPTIMIZEVDB_RENDERER="$PWD/build/renderer-CPU-$BACKEND/optimizevdb-render-worker"
           if [[ "$BACKEND" == CUDA || "$BACKEND" == OPTIX ]]; then export OPTIMIZEVDB_RENDERER_PREFIX="$PWD/renderer/.pixi/envs/cuda"; fi
-          if [[ "$RUNNER_OS" == "Windows" ]]; then export OPTIMIZEVDB_RENDERER="$OPTIMIZEVDB_RENDERER.exe"; fi
           pixi run -e desktop python -m scripts.render_smoke --backend "$BACKEND"
+      - name: Execute prequalified GPU runtime on dedicated Windows host (no compiler)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BACKEND: ${{ inputs.backend }}
+        run: |
+          if (-not $env:OPTIMIZEVDB_GPU_RUNTIME) { throw 'Configure OPTIMIZEVDB_GPU_RUNTIME on the dedicated runner with the prebuilt backend SDK' }
+          $runtime = (Resolve-Path $env:OPTIMIZEVDB_GPU_RUNTIME).Path
+          $env:OPTIMIZEVDB_GPU_RUNTIME = $runtime
+          pixi install -e cross-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pixi run -e cross-test python -c "from scripts.sdk_layout import verify; from pathlib import Path; import os; verify(Path(os.environ['OPTIMIZEVDB_GPU_RUNTIME']))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OPTIMIZEVDB_WORKER = Join-Path $runtime 'optimizevdb-worker.exe'
+          $env:OPTIMIZEVDB_RENDERER = Join-Path $runtime 'optimizevdb-render-worker.exe'
+          pixi run -e cross-test python -m scripts.render_smoke --backend $env:BACKEND
       - uses: actions/upload-artifact@v4
         with:
           name: gpu-report-${{ inputs.os }}-${{ inputs.backend }}

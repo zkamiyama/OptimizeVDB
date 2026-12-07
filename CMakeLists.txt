@@ -27,3 +27,7 @@ if(BUILD_TESTING)
   target_link_libraries(optimizevdb-roundtrip PRIVATE optimizevdb_core)
   add_test(NAME native_roundtrip COMMAND optimizevdb-roundtrip)
 endif()
+
+if(WIN32 AND MSVC)
+  target_link_options(optimizevdb-worker PRIVATE "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows-utf8.manifest")
+endif()

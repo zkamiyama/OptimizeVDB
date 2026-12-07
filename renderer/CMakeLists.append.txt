@@ -5,3 +5,7 @@ target_link_libraries(optimizevdb-render-worker PRIVATE
   usdImagingGL usdVol usdShade usdLux usdGeom usd hd gf tf
   bf::dependencies::optional::openvdb nlohmann_json::nlohmann_json)
 install(TARGETS optimizevdb-render-worker DESTINATION ${app_install_dir})
+
+if(WIN32 AND MSVC)
+  target_link_options(optimizevdb-render-worker PRIVATE "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/optimizevdb-windows.manifest")
+endif()

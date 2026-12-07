@@ -22,6 +22,19 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "sdk"
 DEFAULT = ROOT / "build/sdk"
 TRIPLET = "ovdb-x64-windows"
+CROSS_TRIPLET = "ovdb-x64-windows-clang"
+
+
+def cross_host():
+    return sys.platform.startswith("linux") and bool(os.environ.get("OVDB_XWIN_ROOT"))
+
+
+def triplet():
+    return CROSS_TRIPLET if cross_host() else TRIPLET
+
+
+def host_triplet():
+    return "x64-linux" if cross_host() else "x64-windows"
 PINS = json.loads((SPEC / "sources.json").read_text(encoding="utf-8"))
 
 
@@ -37,7 +50,7 @@ def run(*args, cwd=ROOT, env=None, capture=False):
 
 
 def dependency_prefix(root):
-    return root / "deps" / TRIPLET
+    return root / "deps" / triplet()
 
 
 def cmake_args(root):
@@ -45,14 +58,17 @@ def cmake_args(root):
         f"-DCMAKE_TOOLCHAIN_FILE={root / 'src/vcpkg/scripts/buildsystems/vcpkg.cmake'}",
         "-DVCPKG_MANIFEST_MODE=OFF",
         f"-DVCPKG_INSTALLED_DIR={root / 'deps'}",
-        f"-DVCPKG_TARGET_TRIPLET={TRIPLET}",
-        "-DVCPKG_HOST_TRIPLET=x64-windows",
+        f"-DVCPKG_TARGET_TRIPLET={triplet()}",
+        f"-DVCPKG_HOST_TRIPLET={host_triplet()}",
         f"-DVCPKG_OVERLAY_TRIPLETS={SPEC / 'triplets'}",
         f"-DCMAKE_PREFIX_PATH={root / 'install'};{dependency_prefix(root)}",
         "-DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=OFF",
         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF",
         "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF",
         "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL",
+        *([f"-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE={SPEC/'toolchains/windows-clang.cmake'}",
+           f"-DOVDB_TARGET_PREFIX={root/'install'}",
+           f"-DOVDB_XWIN_ROOT={os.environ['OVDB_XWIN_ROOT']}"] if cross_host() else []),
     ]
 
 
@@ -96,6 +112,9 @@ def apply_openusd_backport(usd, patch):
 
 
 def compiler_identity():
+    if cross_host():
+        from scripts.cross_windows import compiler_identity as cross_identity
+        return cross_identity()
     cl = shutil.which("cl.exe")
     if sys.platform != "win32" or not cl or os.environ.get("VSCMD_ARG_TGT_ARCH", "").lower() != "x64":
         raise RuntimeError("Use the x64 VS 2022 developer environment for the Windows SDK proof")
@@ -161,7 +180,7 @@ def assemble(root, dest, metadata, executables, cycles=None):
     dest.mkdir(parents=True)
     sdk_layout.stage_prefix(dependency_prefix(root), dest)
     sdk_layout.stage_prefix(root / "install", dest)
-    canonical = redist(dest)
+    canonical = {} if cross_host() else redist(dest)
     for executable in executables:
         sdk_layout.copy_file(executable, dest / executable.name)
     if cycles is not None:
@@ -173,6 +192,9 @@ def assemble(root, dest, metadata, executables, cycles=None):
             if sdk_layout.ignored(relative) or sdk_layout.os_crt(name):
                 continue
             if is_vc_runtime(name) or name == "vcomp140.dll":
+                if cross_host():
+                    # The target validates and supplies the redistributable CRT.
+                    continue
                 if name not in canonical or sdk_layout.digest(path) != sdk_layout.digest(canonical[name]):
                     raise RuntimeError(f"Cycles runtime differs from the selected compiler redist: {path}")
                 continue
@@ -182,9 +204,10 @@ def assemble(root, dest, metadata, executables, cycles=None):
             sdk_layout.copy_file(path, dest / relative)
     report = sdk_layout.seal(dest, metadata)
     # No dependency lookup outside the runtime itself (apart from OS DLLs).
-    system32 = Path(os.environ["SYSTEMROOT"]) / "System32"
-    for executable in sorted(dest.glob("*.exe")):
-        resolve_dependencies(executable, dest, dest, system32)
+    if not cross_host():
+        system32 = Path(os.environ["SYSTEMROOT"]) / "System32"
+        for executable in sorted(dest.glob("*.exe")):
+            resolve_dependencies(executable, dest, dest, system32)
     return report
 
 
@@ -219,8 +242,12 @@ def prepare(root, jobs):
         patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
         apply_openusd_backport(usd, patch)
     vcpkg = checkout(root, "vcpkg")
-    if not (vcpkg / "vcpkg.exe").is_file():
-        run("cmd.exe", "/d", "/c", "bootstrap-vcpkg.bat", "-disableMetrics", cwd=vcpkg)
+    vcpkg_exe = vcpkg / ("vcpkg" if cross_host() else "vcpkg.exe")
+    if not vcpkg_exe.is_file():
+        if cross_host():
+            run("bash", "bootstrap-vcpkg.sh", "-disableMetrics", cwd=vcpkg)
+        else:
+            run("cmd.exe", "/d", "/c", "bootstrap-vcpkg.bat", "-disableMetrics", cwd=vcpkg)
     if needs_rebuild:
         for name in ("deps", "install", "vdb-build", "usd-build", "probe-build", "core-build", "runtime"):
             path = root / name
@@ -231,9 +258,9 @@ def prepare(root, jobs):
         env = os.environ.copy()
         env["VCPKG_BINARY_SOURCES"] = f"clear;files,{cache},readwrite"
         env["VCPKG_MAX_CONCURRENCY"] = str(jobs)
-        run(vcpkg / "vcpkg.exe", "install", f"--x-manifest-root={SPEC}",
+        run(vcpkg_exe, "install", f"--x-manifest-root={SPEC}",
             f"--x-install-root={root / 'deps'}", f"--overlay-triplets={SPEC / 'triplets'}",
-            f"--triplet={TRIPLET}", "--host-triplet=x64-windows", "--disable-metrics",
+            f"--triplet={triplet()}", f"--host-triplet={host_triplet()}", "--disable-metrics",
             "--clean-after-build", env=env)
         vdb = checkout(root, "openvdb")
         configure(root, vdb, "vdb-build", jobs, [
@@ -268,10 +295,16 @@ def prepare(root, jobs):
     else:
         print("Reusing exact compiler/input-matched native SDK", flush=True)
     identity["vcpkg_status_sha256"] = sdk_layout.digest(root / "deps/vcpkg/status")
-    # Always prove relocatability, including on a cache hit.
-    probe(root, identity, jobs)
+    # The Linux producer compiles the exact same stage probe. Its execution
+    # is mandatory on the Windows consumer, not replaced by a compile test.
+    if cross_host():
+        configure(root, SPEC / "probe", "probe-build", jobs, [], install=False)
+        identity["qualification"] = "compiled-awaiting-windows"
+    else:
+        probe(root, identity, jobs)
+        identity["qualification"] = "stage-probe-passed"
     stamp.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
-    print("SDK preparation and independent USD stage proof passed", flush=True)
+    print("SDK prepared:", identity["qualification"], flush=True)
     return identity
 
 
@@ -323,6 +356,9 @@ def build(root, jobs):
     runtime = root / "runtime"
     report = assemble(root, runtime, dict(stamp, renderer_fingerprint=renderer["fingerprint"]),
                       [core / "optimizevdb-worker.exe"], cycles)
+    if cross_host():
+        print("Cross-built runtime assembled; Windows execution is mandatory", flush=True)
+        return
     probe_exe = root / "probe-build/usd-stage-probe.exe"
     # Also prove the same USD layout in the final renderer runtime.
     with tempfile.TemporaryDirectory(prefix="ovdb-sdk-final-") as temp:
@@ -361,7 +397,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be 1..8")
-    root = DEFAULT.resolve()
+    root = (ROOT/"build/sdk-cross-win64" if cross_host() else DEFAULT).resolve()
     if args.action == "prepare":
         prepare(root, args.jobs)
     else:

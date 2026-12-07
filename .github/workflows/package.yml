@@ -2,7 +2,7 @@ name: Development installer smoke
 on:
   push:
     branches: ['**']
-    paths: ['native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -15,11 +15,16 @@ concurrency:
   group: package-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  # Exactly one Windows CPU path, shared by ordinary development and RC gates.
+  windows-cross:
+    uses: ./.github/workflows/native-sdk.yml
+    with:
+      rc_tag: ${{ inputs.rc_tag }}
   package:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 140
     env:
@@ -40,10 +45,6 @@ jobs:
           RC_TAG: ${{ inputs.rc_tag }}
           RC_APPROVAL: ${{ vars.RC_APPROVAL }}
         run: python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$(git rev-parse HEAD)"
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
-        with:
-          arch: x64
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           run-install: false
@@ -89,20 +90,6 @@ jobs:
         with:
           path: build/qualified-native
           key: qualified-native-${{ matrix.os }}-${{ steps.native-key.outputs.key }}
-      - uses: actions/cache/restore@v4
-        id: python-cache
-        if: runner.os == 'Windows' && vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == ''
-        with:
-          path: build/python-runtime
-          key: private-python-win64-${{ hashFiles('packaging/python-runtime-win64.json', 'scripts/python_runtime.py') }}
-      - name: Prepare and verify the standalone Python runtime
-        if: runner.os == 'Windows'
-        run: pixi run -e package python -m scripts.python_runtime
-      - uses: actions/cache/save@v4
-        if: runner.os == 'Windows' && vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == '' && steps.python-cache.outputs.cache-hit != 'true'
-        with:
-          path: build/python-runtime
-          key: private-python-win64-${{ hashFiles('packaging/python-runtime-win64.json', 'scripts/python_runtime.py') }}
       - name: Build and smoke-test native installer (reuse compiled workers)
         shell: bash
         env:

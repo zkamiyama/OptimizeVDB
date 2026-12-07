@@ -29,3 +29,7 @@ Windows first: validate pinned source SDK, real relocated USD stage, unchanged o
 ## Optimized build pipeline gate
 
 Qualify the portable Python / Inno Setup Windows installer, Clang/mold Linux and Clang-cl/LLD Windows builds, and exact-key native artifact reuse. Use approved native bundles for packaging-only builds; preserve numerical and live-render tests. Establish Linux-to-Windows MSVC-ABI cross compilation with a legally obtained sysroot and verified target SDK, then exercise the same target-side execution gates. Do not equate successful cross linking with runtime acceptance.
+
+## Windows cross migration acceptance
+
+All Windows C++ compilation moves to Linux. Require exact PE artifact identity and a passing target-side USD Stage, roundtrip, Python, benchmark, real/live Hydra render and Unicode-path Inno install/uninstall before considering Windows supported on the new path. Verify exact-key cache hit and artifact-only packaging; qualify GPU cross SDKs separately. Current cross-port compilation and target proof are unverified; retain all acceptance thresholds and block RC until review is updated.

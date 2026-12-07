@@ -117,14 +117,16 @@ def failure_message(returncode, stdout, stderr):
 def crash_backtrace(command, env):
     """Optional CI-only replay of a failed synthetic render under gdb."""
     if not (sys.platform.startswith("linux") and env.get("OPTIMIZEVDB_CI_BACKTRACE") == "1"
-            and len(command) == 5 and command[1] == "render"):
+            and ((len(command) == 5 and command[1] == "render") or
+                 (len(command) >= 2 and command[1] in {"devices","bounds"}))):
         return ""
     debugger = shutil.which("gdb")
     if not debugger:
         return "\nGDB unavailable"
     with tempfile.TemporaryDirectory(prefix="ovdb-gdb-") as directory:
         replay = list(command)
-        replay[3] = str(Path(directory) / "diagnostic.rgba")
+        if replay[1] == "render":
+            replay[3] = str(Path(directory) / "diagnostic.rgba")
         try:
             result = subprocess.run([debugger, "--batch", "-nx", "-ex", "set pagination off",
                                      "-ex", "set debuginfod enabled off",

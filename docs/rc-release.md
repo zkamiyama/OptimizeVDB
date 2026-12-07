@@ -44,3 +44,5 @@ OptimizeVDB-0.1.0-rc.1-win64-setup.exe, OptimizeVDB-0.1.0-rc.1-amd64.deb, Optimi
 Keep the owner review, locks and source materials with every release. A passing CI is not legal clearance or a stable-release signoff.
 
 Windows RC now additionally requires review of the exact standalone CPython archive and wheel hashes in packaging/python-runtime-win64.json, their licenses, Inno Setup, and the private runtime inventory. The old two-lock Windows approval is deliberately rejected. No release is triggered by this migration.
+
+The Windows source SDK cross migration changes the Windows dependency review from the previous Pixi native locks. The RC workflow deliberately fails closed at the Windows cross gate until the cross SDK provenance, source/relinking and new approval schema are reviewed. Do not attempt an RC with the legacy approval or bypass the target-side proof.

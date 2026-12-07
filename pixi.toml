@@ -64,12 +64,21 @@ cmake = ">=3.29,<5"
 ninja = ">=1.11,<2"
 git = "*"
 
+[feature.cross-tools.dependencies]
+pefile = "*"
+
+[feature.cross-target-test.target.win-64.dependencies]
+pefile = "*"
+vc14_runtime = ">=14.44,<15"
+
 [feature.sdk-tools.tasks]
 sdk-prepare = "python -m scripts.build_sdk prepare"
 sdk-build = { cmd = "python -m scripts.build_sdk build", depends-on = ["sdk-prepare"] }
 package = { cmd = "python -m scripts.package --sdk-runtime build/sdk/runtime", depends-on = ["sdk-build"] }
 
 [environments]
+cross-build = ["sdk-tools", "cross-tools"]
+cross-test = ["gui", "cross-target-test"]
 sdk-package = ["sdk-tools", "gui", "package"]
 native = ["native"]
 desktop = ["native", "gui"]

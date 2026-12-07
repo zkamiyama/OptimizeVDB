@@ -71,6 +71,7 @@ def build(backends, jobs, extra, sdk_root=None):
     run("git", "submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
     app = checkout / "src/app"
     shutil.copy2(HERE / "worker.cpp", app / "optimizevdb_render_worker.cpp")
+    shutil.copy2(ROOT/"packaging/windows-utf8.manifest", app/"optimizevdb-windows.manifest")
     with (app / "CMakeLists.txt").open("a", encoding="utf-8") as f:
         f.write((HERE / "CMakeLists.append.txt").read_text(encoding="utf-8"))
     tag = "-".join(sorted(backends))
@@ -83,10 +84,10 @@ def build(backends, jobs, extra, sdk_root=None):
         from scripts.build_config import cmake_args as fast_args
         cmake_prefix += fast_args()
     if sdk_root is not None:
-        if os.name != "nt" or backends != {"CPU"}:
-            raise RuntimeError("The new native SDK is initially a Windows CPU proof")
         sys.path.insert(0, str(ROOT))
-        from scripts.build_sdk import cmake_args
+        from scripts.build_sdk import cmake_args, cross_host
+        if (os.name != "nt" and not cross_host()) or backends != {"CPU"}:
+            raise RuntimeError("The source SDK is a Windows CPU target")
         prefix=sdk_root/"install"
         cmake_prefix=cmake_args(sdk_root)+["-DOPTIMIZEVDB_SDK_NO_PYTHON=ON"]
     flags = {
@@ -105,13 +106,13 @@ def build(backends, jobs, extra, sdk_root=None):
         "WITH_CYCLES_ONEAPI_BINARIES": "ONEAPI" in backends,
         "WITH_CYCLES_DEVICE_METAL": "METAL" in backends,
     }
-    debug_symbols = sys.platform.startswith("linux") and os.environ.get("OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS") == "1"
+    debug_symbols = sdk_root is None and sys.platform.startswith("linux") and os.environ.get("OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS") == "1"
     build_type = "RelWithDebInfo" if debug_symbols else "Release"
     debug_args = ["-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG"] if debug_symbols else []
     run("cmake","-S",checkout,"-B",build_dir,"-G","Ninja",
         f"-DCMAKE_BUILD_TYPE={build_type}",*cmake_prefix, *debug_args,
         f"-DCMAKE_INSTALL_PREFIX={dest}", "-DBUILD_TESTING=OFF",
-        f"-DPXR_ROOT={prefix}", f"-DPython3_EXECUTABLE={sys.executable}",
+        f"-DPXR_ROOT={prefix.as_posix()}", f"-DPython3_EXECUTABLE={Path(sys.executable).as_posix()}",
         f"-DPython_EXECUTABLE={sys.executable}",
         *(f"-D{k}={'ON' if v else 'OFF'}" for k,v in flags.items()),
         *architecture_args(prefix, sys.platform, platform.machine()), *extra)

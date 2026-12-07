@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       native_run_id:
-        description: Successful approved Development installer smoke run ID
+        description: Successful approved native producer workflow run ID
         required: true
         type: string
       runner:
@@ -16,8 +16,13 @@ on:
         required: true
         type: string
       manifest_sha256:
-        description: SHA-256 of the qualified native-bundle.json from the report
+        description: Windows archive SHA-256; Linux/macOS native-bundle.json SHA-256
         required: true
+        type: string
+      native_run_attempt:
+        description: Windows producer run attempt (from successful qualification report)
+        required: false
+        default: '1'
         type: string
 permissions:
   contents: read
@@ -30,6 +35,7 @@ jobs:
       NATIVE_KEY: ${{ inputs.native_key }}
       NATIVE_MANIFEST: ${{ inputs.manifest_sha256 }}
       NATIVE_RUN: ${{ inputs.native_run_id }}
+      NATIVE_ATTEMPT: ${{ inputs.native_run_attempt }}
       SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED }}
       GH_TOKEN: ${{ github.token }}
       OPTIMIZEVDB_TRACE_RENDER: '1'
@@ -43,39 +49,64 @@ jobs:
         shell: bash
         run: |
           python -c 'import os,re; assert os.environ["SDK_CACHE_APPROVED"]=="true"; assert re.fullmatch("[0-9]+",os.environ["NATIVE_RUN"]); assert all(re.fullmatch("[0-9a-f]{64}",os.environ[k]) for k in ("NATIVE_KEY","NATIVE_MANIFEST"))'
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN" --jq '.conclusion + " " + .path' | grep -Fx 'success .github/workflows/package.yml'
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
-        with:
-          arch: x64
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            [[ "$NATIVE_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN/attempts/$NATIVE_ATTEMPT" --jq '.conclusion + " " + .path' | grep -Ex 'success .github/workflows/(package|native-sdk).yml'
+          else
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN" --jq '.conclusion + " " + .path' | grep -Fx 'success .github/workflows/package.yml'
+          fi
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           run-install: false
           cache: false
       - name: Resolve packaging tools only (no native dependency SDK)
+        if: runner.os != 'Windows'
         run: pixi install -e sdk-package
+      - name: Resolve Windows target runtime tools (no C++ compiler)
+        if: runner.os == 'Windows'
+        run: pixi install -e cross-test
       - name: Install Debian packaging tools
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends dpkg-dev binutils apt-file
       - uses: actions/download-artifact@v4
+        if: runner.os != 'Windows'
         with:
           name: qualified-native-${{ inputs.runner }}-${{ inputs.native_key }}
           run-id: ${{ inputs.native_run_id }}
           github-token: ${{ github.token }}
           path: build/incoming
       - name: Verify native runtime identity and rerun real CPU proof
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           pixi run -e sdk-package python -m scripts.native_bundle extract --archive build/incoming/qualified-native.tar
           pixi run -e sdk-package python -m scripts.native_bundle prove --consume-key "$NATIVE_KEY" --manifest-sha256 "$NATIVE_MANIFEST"
       - name: Package and test without rebuilding native workers
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           args=(--native-bundle build/qualified-native --installer-smoke)
           if [[ "$RUNNER_OS" == "Linux" ]]; then args+=(--resolve-linux-build-deps); fi
           pixi run -e sdk-package python -m scripts.package "${args[@]}"
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-cross-${{ inputs.native_key }}-attempt-${{ inputs.native_run_attempt }}
+          run-id: ${{ inputs.native_run_id }}
+          github-token: ${{ github.token }}
+          path: build/incoming
+      - name: Qualify transferred Windows PE artifacts on target (no compilation)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: pixi run -e cross-test python -m scripts.cross_windows qualify --archive build/incoming/cross-windows.tar --sha256 "$NATIVE_MANIFEST" --key "$NATIVE_KEY"
+      - name: Inno package and installed smoke (no compilation)
+        if: runner.os == 'Windows'
+        run: pixi run -e cross-test python -m scripts.package --sdk-runtime build/sdk/runtime --launchers build/cross-windows/launchers --installer-smoke
+      - name: Bind Windows installer qualification
+        if: runner.os == 'Windows'
+        run: pixi run -e cross-test python -m scripts.cross_windows record-installer
       - uses: actions/upload-artifact@v4
         with:
           name: package-only-report
@@ -85,3 +116,8 @@ jobs:
             dist/OptimizeVDB/notices/*.json
             dist/OptimizeVDB/notices/*lock
             build/qualified-native/native-bundle.json
+            build/cross-qualified.json
+            build/cross-windows/cross-manifest.json
+            sdk-render-smoke.json
+            sdk-runtime-report.json
+            benchmark.json

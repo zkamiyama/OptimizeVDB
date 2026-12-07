@@ -40,3 +40,7 @@ cmake --build build/cross-launcher --parallel 4
 ````
 
 This is an entrypoint, not a qualified cross build; actual Windows execution and OpenVDB/OpenUSD/hdCycles cross dependency builds remain required.
+
+## Windows cross-host migration
+
+The normal Windows path has moved to Linux cross compilation and a Windows execution-only consumer. [Windows cross-build and target qualification](windows-cross-build.md) supersedes the previous Windows-native build and manual toolchain examples above. The former Windows package-only path now consumes the cross artifact, not a legacy native bundle. The development SDK's old native MSVC entrypoints remain usable for local diagnosis only; hosted Windows jobs do not call them.
