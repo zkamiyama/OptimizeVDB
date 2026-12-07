@@ -456,6 +456,10 @@ def prepare(root, jobs):
         usd = checkout(root, "openusd")
         patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
         apply_openusd_backport(usd, patch)
+        apply_openusd_backport(usd, SPEC / "patches/openusd-26.05-clang-cl-warnings.patch")
+        run("cmake",
+            f"-DOVDB_OPENUSD_WARNING_HELPER={usd / 'cmake/defaults/CXXHelpers.cmake'}",
+            "-P", SPEC / "toolchain-probe/check-openusd-warnings.cmake")
     if needs_rebuild:
         for name in ("install", "vdb-build", "usd-build", "probe-build", "core-build", "runtime"):
             path = root / name

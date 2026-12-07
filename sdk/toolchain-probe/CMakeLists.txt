@@ -47,6 +47,9 @@ message(STATUS "OVDB_WINDOWS_X86_64_V3_OK")
 enable_language(RC)
 add_library(ovdb-toolchain-dll SHARED boundary.cpp probe.rc)
 target_compile_features(ovdb-toolchain-dll PRIVATE cxx_std_20)
+# Compile with the actual named OpenUSD warning options under clang-cl.
+target_compile_options(ovdb-toolchain-dll PRIVATE
+  "$<$<COMPILE_LANGUAGE:CXX>:-Wno-deprecated;-Wno-deprecated-declarations;-Wno-unused-local-typedefs>")
 add_executable(ovdb-toolchain-probe main.cpp probe.rc)
 target_compile_features(ovdb-toolchain-probe PRIVATE cxx_std_20)
 target_link_libraries(ovdb-toolchain-probe PRIVATE ovdb-toolchain-dll)

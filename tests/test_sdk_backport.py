@@ -127,3 +127,35 @@ def test_openimageio_cross_runtime_discovery_guard(tmp_path):
             check=True, capture_output=True, text=True)
         assert "ordinary packaging continues" in result.stdout
         assert ("native CRT lookup invoked" in result.stdout) == (cross == "FALSE")
+
+
+def test_openusd_clang_cl_warning_patch(tmp_path):
+    """Apply the real checked-in patch, then exercise the real CMake regression."""
+    import shutil
+    import pytest
+
+    cmake = shutil.which("cmake")
+    if not cmake:
+        pytest.skip("CMake unavailable")
+    helper = tmp_path / "cmake/defaults/CXXHelpers.cmake"
+    helper.parent.mkdir(parents=True)
+    # Exact pinned upstream function, with its original ambiguous MSVC test.
+    helper.write_text(
+        'function(_disable_warning flag)\n'
+        '    if(MSVC)\n'
+        '        list(APPEND _PXR_CXX_WARNING_FLAGS "/wd${flag}")\n'
+        '    else()\n'
+        '        list(APPEND _PXR_CXX_WARNING_FLAGS "-Wno-${flag}")\n'
+        '    endif()\n'
+        '    set(_PXR_CXX_WARNING_FLAGS ${_PXR_CXX_WARNING_FLAGS} PARENT_SCOPE)\n'
+        'endfunction()\n', encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "."], cwd=tmp_path, check=True)
+    args = [cmake, f"-DOVDB_OPENUSD_WARNING_HELPER={helper}",
+            "-P", str(build_sdk.SPEC / "toolchain-probe/check-openusd-warnings.cmake")]
+    before = subprocess.run(args, capture_output=True, text=True)
+    assert before.returncode != 0 and "/wddeprecated" in before.stderr
+    build_sdk.apply_openusd_backport(
+        tmp_path, build_sdk.SPEC / "patches/openusd-26.05-clang-cl-warnings.patch")
+    result = subprocess.run(args, check=True, capture_output=True, text=True)
+    assert "OVDB_OPENUSD_WARNING_FLAGS_OK" in result.stdout
