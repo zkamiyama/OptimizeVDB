@@ -1,3 +1,5 @@
+import subprocess
+
 from scripts import build_sdk
 
 
@@ -19,3 +21,46 @@ def test_configure_builds_affected_target_before_full_build(monkeypatch, tmp_pat
     assert calls[1][-2:] == ("--target", "usdVol")
     assert calls[2] == ("cmake", "--build", tmp_path / "usd-build", "--parallel", "2")
     assert calls[3] == ("cmake", "--install", tmp_path / "usd-build")
+
+
+def test_openusd_checkout_and_backport_are_repeatable_with_crlf(monkeypatch, tmp_path):
+    # Isolate the simulated Windows Git config from the developer's own config.
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    source = tmp_path / "upstream"
+    source.mkdir()
+
+    def git(*args, cwd=source):
+        return subprocess.check_output(["git", *map(str, args)], cwd=cwd)
+
+    git("config", "--global", "core.autocrlf", "true")
+    git("init")
+    git("config", "--local", "core.autocrlf", "false")
+    git("config", "--local", "user.name", "SDK test")
+    git("config", "--local", "user.email", "sdk-test@example.invalid")
+    git("config", "--local", "commit.gpgsign", "false")
+    original = b"before\nold\nafter\n"
+    changed = b"before\nnew\nafter\n"
+    (source / "example.txt").write_bytes(original)
+    git("add", "example.txt")
+    git("commit", "-m", "fixture")
+    pin = git("rev-parse", "HEAD").decode().strip()
+    (source / "example.txt").write_bytes(changed)
+    (source / "added.h").write_bytes(b"header\n")
+    git("add", "example.txt", "added.h")
+    patch = tmp_path / "backport.patch"
+    patch.write_bytes(git("diff", "--cached", "--binary").replace(b"\n", b"\r\n"))
+    assert b"\r\n" in patch.read_bytes()
+    monkeypatch.setitem(build_sdk.PINS, "openusd", {"url": str(source), "sha": pin})
+    root = tmp_path / "sdk"
+    for _ in range(2):
+        usd = build_sdk.checkout(root, "openusd")
+        assert git("config", "--get", "core.autocrlf", cwd=usd).strip() == b"false"
+        assert git("config", "--get", "core.eol", cwd=usd).strip() == b"lf"
+        assert (usd / "example.txt").read_bytes() == original
+        assert not (usd / "added.h").exists()
+        assert not git("status", "--porcelain", cwd=usd)
+        build_sdk.apply_openusd_backport(usd, patch)
+        assert (usd / "example.txt").read_bytes() == changed
+        assert (usd / "added.h").read_bytes() == b"header\n"
+        assert set(git("diff", "--cached", "--name-only", cwd=usd).splitlines()) == {b"example.txt", b"added.h"}

@@ -2,7 +2,7 @@ name: Native SDK proof (Windows)
 on:
   push:
     branches: ['**']
-    paths: ['sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'optimizevdb/**', 'renderer/**', 'native/**', 'CMakeLists.txt', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'scripts/render_smoke.py', 'tests/**', 'pixi.toml', 'pixi.lock', '.github/workflows/native-sdk.yml']
+    paths: ['.gitattributes', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'optimizevdb/**', 'renderer/**', 'native/**', 'CMakeLists.txt', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'scripts/render_smoke.py', 'tests/**', 'pixi.toml', 'pixi.lock', '.github/workflows/native-sdk.yml']
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,2 @@
+# Unified diffs contain literal context bytes; never check them out as CRLF.
+*.patch text eol=lf

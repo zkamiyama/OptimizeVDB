@@ -69,6 +69,10 @@ def checkout(root, name):
             run("git", "init", path)
             run("git", "config", "core.longpaths", "true", cwd=path)
             run("git", "remote", "add", "origin", pin["url"], cwd=path)
+    if name == "openusd":
+        # Do not inherit Git for Windows' autocrlf or a previous cache's EOL settings.
+        run("git", "config", "--local", "core.autocrlf", "false", cwd=path)
+        run("git", "config", "--local", "core.eol", "lf", cwd=path)
     present = subprocess.run(["git", "cat-file", "-e", pin["sha"]+"^{commit}"],
                              cwd=path, capture_output=True).returncode == 0
     if not present:
@@ -78,6 +82,17 @@ def checkout(root, name):
     if actual != pin["sha"]:
         raise RuntimeError(f"Source pin mismatch for {name}")
     return path
+
+
+def apply_openusd_backport(usd, patch):
+    # Git apply treats CR bytes in a patch's context as literal content. The
+    # checked-in upstream patch is LF; normalize a legacy CRLF checkout too.
+    data = patch.read_bytes().replace(b"\r\n", b"\n")
+    with tempfile.TemporaryDirectory(prefix="ovdb-usd-patch-") as temp:
+        normalized = Path(temp) / patch.name
+        normalized.write_bytes(data)
+        run("git", "apply", "--check", "--index", "--verbose", normalized, cwd=usd)
+        run("git", "apply", "--index", "--verbose", normalized, cwd=usd)
 
 
 def compiler_identity():
@@ -188,17 +203,25 @@ def prepare(root, jobs):
     root.mkdir(parents=True, exist_ok=True)
     identity = sdk_identity()
     stamp = root / "sdk-build.json"
-    vcpkg = checkout(root, "vcpkg")
-    if not (vcpkg / "vcpkg.exe").is_file():
-        run("cmd.exe", "/d", "/c", "bootstrap-vcpkg.bat", "-disableMetrics", cwd=vcpkg)
     cached = json.loads(stamp.read_text(encoding="utf-8")) if stamp.is_file() else {}
-    if (cached.get("fingerprint") != identity["fingerprint"] or
+    needs_rebuild = (cached.get("fingerprint") != identity["fingerprint"] or
             not (root / "install/include/pxr/pxr.h").is_file() or
             not (root / "install/include/openvdb/openvdb.h").is_file() or
             not (root / "install/include/nanovdb/NanoVDB.h").is_file() or
             not (root / "deps/vcpkg/status").is_file() or
-            cached.get("vcpkg_status_sha256") != sdk_layout.digest(root / "deps/vcpkg/status")):
+            cached.get("vcpkg_status_sha256") != sdk_layout.digest(root / "deps/vcpkg/status"))
+    if needs_rebuild:
         stamp.unlink(missing_ok=True)
+        # Validate the exact pinned upstream source before spending time on
+        # vcpkg dependencies or compiling OpenVDB. The index tracks the added
+        # header so the forced checkout also resets it on the next rebuild.
+        usd = checkout(root, "openusd")
+        patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
+        apply_openusd_backport(usd, patch)
+    vcpkg = checkout(root, "vcpkg")
+    if not (vcpkg / "vcpkg.exe").is_file():
+        run("cmd.exe", "/d", "/c", "bootstrap-vcpkg.bat", "-disableMetrics", cwd=vcpkg)
+    if needs_rebuild:
         for name in ("deps", "install", "vdb-build", "usd-build", "probe-build", "core-build", "runtime"):
             path = root / name
             if path.exists():
@@ -224,15 +247,6 @@ def prepare(root, jobs):
             "-DUSE_EXPLICIT_INSTANTIATION=OFF"])
         if os.environ.get("GITHUB_ACTIONS") == "true":
             shutil.rmtree(root / "vdb-build")
-        usd = checkout(root, "openusd")
-        # Upstream Pixar fix df1d4a3af2b7d2922c91f04584bedec58d41f224:
-        # oneTBB's version macros are no longer guaranteed by blocked_range.h.
-        # Apply the exact backport to the pinned 26.05 source, not a new
-        # dependency version combination. --index also tracks the added
-        # header so checkout(--force) resets it on the next clean build.
-        patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
-        run("git", "apply", "--check", "--index", patch, cwd=usd)
-        run("git", "apply", "--index", patch, cwd=usd)
         configure(root, usd, "usd-build", jobs, [
             "-DBUILD_SHARED_LIBS=ON", "-DPXR_BUILD_MONOLITHIC=OFF",
             "-DPXR_ENABLE_PYTHON_SUPPORT=OFF", "-DPXR_BUILD_USDVIEW=OFF",
