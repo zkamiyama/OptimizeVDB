@@ -38,7 +38,7 @@ message(STATUS "OVDB_WINDOWS_RELEASE_CRT_LINK_OK")
 
 # Modern C++20, DLL boundary, exception handling and resource compilation.
 enable_language(RC)
-add_library(ovdb-toolchain-dll SHARED boundary.cpp)
+add_library(ovdb-toolchain-dll SHARED boundary.cpp probe.rc)
 target_compile_features(ovdb-toolchain-dll PRIVATE cxx_std_20)
 add_executable(ovdb-toolchain-probe main.cpp probe.rc)
 target_compile_features(ovdb-toolchain-probe PRIVATE cxx_std_20)

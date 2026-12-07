@@ -285,10 +285,14 @@ def prepare_dependencies(root, jobs):
     env = os.environ.copy()
     env["VCPKG_BINARY_SOURCES"] = f"clear;files,{cache},readwrite"
     env["VCPKG_MAX_CONCURRENCY"] = str(jobs)
+    # Collect independent port failures in one run instead of discovering
+    # them one CI invocation at a time. vcpkg still returns nonzero if any
+    # required port fails, so no SDK stamp or later gate can be produced.
+    cross_diagnostics = ["--keep-going"] if cross_host() else []
     run(vcpkg_exe, "install", f"--x-manifest-root={SPEC}",
         f"--x-install-root={root / 'deps'}", f"--overlay-triplets={SPEC / 'triplets'}",
         f"--triplet={triplet()}", f"--host-triplet={host_triplet()}", "--disable-metrics",
-        "--clean-after-build", env=env)
+        "--clean-after-build", *cross_diagnostics, env=env)
     stamp.write_text(json.dumps({"fingerprint":identity,"status_sha256":sdk_layout.digest(status)},indent=2)+"\n",encoding="utf-8")
 
 
