@@ -32,6 +32,10 @@ XWIN_URL = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.
 XWIN_SHA256 = "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
 TOOLCHAIN_PIN = json.loads((ROOT / "sdk/windows-toolchain.json").read_text(encoding="utf-8"))
 GATES = BUILD / "windows-cross-gates.json"
+LLVM_ROOT = BUILD / "llvm-cross"
+LLVM_TOOLS = ("clang-cl", "lld-link", "llvm-lib", "llvm-rc", "llvm-mt", "llvm-ar",
+              "llvm-readobj", "llvm-objdump", "llvm-dlltool", "llvm-nm", "llvm-ranlib",
+              "llvm-strip", "llvm-cvtres")
 require = artifact.require
 digest = artifact.digest
 run = sdk.run
@@ -132,27 +136,103 @@ def validate_sdk_versions(versions):
 
 
 def llvm_bin():
-    prefix = Path(sys.prefix).resolve()
-    require((prefix/"conda-meta").is_dir(), "Run with pixi run -e cross-build")
-    return prefix/"bin"
+    return LLVM_ROOT / TOOLCHAIN_PIN["llvm_archive"].removesuffix(".tar.xz") / "bin"
+
+
+def selected_llvm_member(name):
+    # The upstream distribution includes huge static libraries, docs and
+    # unrelated development files. Keep its host executables, builtin headers
+    # and shared libraries; do not extract or cache the entire archive.
+    parts=Path(name).parts
+    if len(parts)<2 or parts[0]!=llvm_bin().parent.name or ".." in parts:
+        return False
+    relative="/".join(parts[1:])
+    return (relative=="bin" or relative.startswith("bin/") or
+            relative=="lib/clang" or relative.startswith("lib/clang/") or
+            relative=="libexec" or relative.startswith("libexec/") or
+            (relative.startswith("lib/") and re.search(r"\.so(?:\.|$)",parts[-1]) is not None))
+
+
+def llvm_tools(directory):
+    result={}
+    for name in LLVM_TOOLS:
+        path=directory/name
+        require(path.is_file(), f"Upstream LLVM distribution lacks {name}: {path}")
+        require(path.resolve().is_relative_to(directory.parent),
+                f"LLVM tool escapes pinned distribution: {path}")
+        result[name]=digest(path.resolve())
+    return result
+
+
+def setup_llvm():
+    require(sys.platform.startswith("linux"), "LLVM cross setup is Linux-only")
+    directory=llvm_bin()
+    marker=LLVM_ROOT/"verified.json"
+    archive_hash=TOOLCHAIN_PIN["llvm_sha256"]
+    if marker.is_file():
+        record=json.loads(marker.read_text(encoding="utf-8"))
+        require(record=={"archive_sha256":archive_hash,"tools":llvm_tools(directory)},
+                "Existing LLVM distribution changed; remove build/llvm-cross and reinstall")
+    else:
+        BUILD.mkdir(exist_ok=True)
+        require(not LLVM_ROOT.exists(),"Unverified LLVM directory; remove build/llvm-cross")
+        with tempfile.TemporaryDirectory(prefix="ovdb-llvm-",dir=BUILD) as tmp:
+            temp=Path(tmp)
+            archive=temp/TOOLCHAIN_PIN["llvm_archive"]
+            url=("https://github.com/llvm/llvm-project/releases/download/llvmorg-"+
+                 TOOLCHAIN_PIN["llvm"]+"/"+archive.name)
+            run("curl","--fail","--location","--retry","3","--connect-timeout","30",
+                "--output",archive,url)
+            require(digest(archive)==archive_hash,"Upstream LLVM archive SHA-256 mismatch")
+            extracted=temp/"extract"
+            extracted.mkdir()
+            # GNU tar extracts in archive order, preserving symlinks. Inspect
+            # only the verified upstream archive; Python's data filter rejects
+            # escaping links and special files.
+            with tarfile.open(archive,"r:xz") as stream:
+                for member in stream:
+                    if selected_llvm_member(member.name):
+                        stream.extract(member,extracted,filter="data")
+            root=extracted/directory.parent.name
+            require((root/"lib/clang").is_dir(),"LLVM resource headers missing")
+            tools=llvm_tools(root/"bin")
+            (extracted/"verified.json").write_text(
+                json.dumps({"archive_sha256":archive_hash,"tools":tools},indent=2)+"\n",encoding="utf-8")
+            extracted.rename(LLVM_ROOT)
+    # Verify executable identities and the default-config-free Clang driver.
+    for name in ("clang-cl","lld-link"):
+        args=[str(directory/name)]
+        if name=="clang-cl":
+            args.append("--no-default-config")
+        output=subprocess.check_output([*args,"--version"],text=True,stderr=subprocess.STDOUT)
+        require(re.search(r"(?<![0-9.])"+re.escape(TOOLCHAIN_PIN["llvm"])+r"(?![0-9.])",output),
+                f"Wrong LLVM version: {output.strip()}")
+        print(output.strip(),flush=True)
+    if os.environ.get("GITHUB_ENV"):
+        with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as stream:
+            stream.write(f"OVDB_LLVM_BIN={directory}\n")
+        with open(os.environ["GITHUB_PATH"],"a",encoding="utf-8") as stream:
+            stream.write(f"{directory}\n")
+    else:
+        import shlex
+        print(f"export OVDB_LLVM_BIN={shlex.quote(str(directory))}")
+        print(f"export PATH={shlex.quote(str(directory))}:\$PATH".replace("\\$","$"))
 
 
 def check_llvm_tool(name):
     directory=llvm_bin()
-    require(Path(os.environ.get("OVDB_LLVM_BIN","")).resolve()==directory,
-            "OVDB_LLVM_BIN does not match the active Pixi environment")
+    require(Path(os.environ.get("OVDB_LLVM_BIN","")).resolve()==directory.resolve(),
+            "OVDB_LLVM_BIN does not match pinned upstream LLVM; run llvm first")
+    marker=LLVM_ROOT/"verified.json"
+    require(marker.is_file(),"Missing verified upstream LLVM distribution")
+    record=json.loads(marker.read_text(encoding="utf-8"))
+    require(record.get("archive_sha256")==TOOLCHAIN_PIN["llvm_sha256"],
+            "LLVM archive identity mismatch")
     path=directory/name
-    # Clang's driver mode is selected by argv[0]. Some Linux packages
-    # omit the clang-cl alias even though the driver supports MSVC.
-    if name=="clang-cl" and not path.exists() and (directory/"clang").is_file():
-        path.symlink_to("clang")
-    require(path.is_file(), f"Missing Pixi LLVM tool: {path}")
-    require(path.resolve().is_relative_to(directory.parent),
-            f"LLVM tool escapes Pixi environment: {path}")
-    if name in ("clang-cl", "lld-link"):
-        output=subprocess.check_output([str(path),"--version"],text=True)
-        require(re.search(r"(?<![0-9.])"+re.escape(TOOLCHAIN_PIN["llvm"])+r"(?![0-9.])",output),
-                f"Wrong LLVM version: {output.strip()}")
+    require(path.is_file() and path.resolve().is_relative_to(directory.parent),
+            f"Missing pinned LLVM tool: {path}")
+    require(record.get("tools",{}).get(name)==digest(path.resolve()),
+            f"LLVM tool changed: {path}")
     return path
 
 
@@ -164,23 +244,21 @@ def compiler_identity():
     versions=sdk_versions(root)
     validate_sdk_versions(versions)
     tools={}
-    for name in ("clang-cl","lld-link","llvm-lib","llvm-rc","llvm-mt"):
+    for name in LLVM_TOOLS:
         path=check_llvm_tool(name)
         tools[name]=digest(path.resolve())
     for name in ("cmake","ninja"):
-        path=llvm_bin()/name
+        path=Path(sys.prefix)/"bin"/name
         require(path.is_file(), f"Missing Pixi host tool: {path}")
         tools[name]=digest(path.resolve())
     # Fingerprint only the resolved cross environment, not GUI dependencies.
     packages={}
-    for path in sorted((llvm_bin().parent/"conda-meta").glob("*.json")):
+    for path in sorted((Path(sys.prefix)/"conda-meta").glob("*.json")):
         data=json.loads(path.read_text(encoding="utf-8"))
         packages[data["name"]]={k:data.get(k) for k in ("version","build","url","sha256","md5")}
-    for name in ("clang","clangxx","lld","llvm-tools-21"):
-        require(packages.get(name,{}).get("version")==TOOLCHAIN_PIN["llvm"],
-                f"Unpinned/missing LLVM package: {name}")
+    require({"python","cmake","ninja","pefile"} <= packages.keys(), "Incomplete Pixi host environment")
     return {"host":"linux-x64","target":"windows-x64","tools":tools,
-            "packages":packages,"llvm":TOOLCHAIN_PIN["llvm"],
+            "packages":packages,"llvm":TOOLCHAIN_PIN["llvm"],"llvm_archive_sha256":TOOLCHAIN_PIN["llvm_sha256"],
             "xwin":XWIN_SHA256,"sysroot_sha256":fp,**versions}
 
 
@@ -334,14 +412,16 @@ def record_installer():
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("action",choices=("sysroot","key","toolchain","dependencies","sdk","build","archive","qualify","record-installer"))
+    p.add_argument("action",choices=("llvm","sysroot","key","toolchain","dependencies","sdk","build","archive","qualify","record-installer"))
     p.add_argument("--jobs",type=int,default=4)
     p.add_argument("--archive",type=Path,default=ARCHIVE)
     p.add_argument("--sha256")
     p.add_argument("--key")
     args=p.parse_args()
     require(1<=args.jobs<=8,"jobs must be 1..8")
-    if args.action=="sysroot":
+    if args.action=="llvm":
+        setup_llvm()
+    elif args.action=="sysroot":
         setup_sysroot()
     elif args.action=="key":
         print(artifact.identity_key(build_identity()))

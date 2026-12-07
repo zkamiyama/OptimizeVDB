@@ -42,7 +42,11 @@ jobs:
           run-install: false
           cache: false
       - name: Resolve host-only build tools
-        run: pixi install -e cross-build
+        shell: bash
+        run: |
+          if [[ ! -f pixi.lock ]]; then pixi lock; fi
+          pixi install --locked -e cross-build
+          echo "PIXI_LOCKED=true" >> "$GITHUB_ENV"
       - name: Test cross artifact and existing SDK contracts
         run: pixi run -e cross-build python -m pytest -q tests/test_cross_artifact.py tests/test_sdk_layout.py tests/test_sdk_backport.py tests/test_renderer_build.py
       - name: Require owner approval for SDK use and binary transfer
@@ -66,6 +70,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config zip unzip curl bison flex nasm
+      - name: Verify upstream Windows cross LLVM distribution
+        run: pixi run --locked -e cross-build python -m scripts.cross_windows llvm
       - name: Fetch authorized xwin sysroot (never cached or uploaded)
         run: pixi run -e cross-build python -m scripts.cross_windows sysroot
       - name: Identify compiler, exact sysroot and native inputs
@@ -149,7 +155,11 @@ jobs:
           run-install: false
           cache: false
       - name: Resolve Python, Qt and redistributable VC runtime only
-        run: pixi install -e cross-test
+        shell: bash
+        run: |
+          if [[ ! -f pixi.lock ]]; then pixi lock; fi
+          pixi install --locked -e cross-test
+          echo "PIXI_LOCKED=true" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.cross-build.outputs.artifact_name }}

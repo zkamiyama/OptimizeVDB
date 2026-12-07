@@ -99,10 +99,27 @@ def test_cross_toolchain_pin_contract():
     with pytest.raises(RuntimeError, match="Unexpected windows_sdk"):
         w.validate_sdk_versions({"crt":pin["crt"], "windows_sdk":"10.0.99999"})
     assert c.HEX.fullmatch(pin["sysroot_sha256"])
+    assert c.HEX.fullmatch(pin["llvm_sha256"])
+    assert pin["llvm_archive"]=="LLVM-"+pin["llvm"]+"-Linux-X64.tar.xz"
     with (w.ROOT/"pixi.toml").open("rb") as stream:
-        deps=tomllib.load(stream)["feature"]["cross-tools"]["target"]["linux-64"]["dependencies"]
-    for name in ("clang","clangxx","lld","llvm-tools-21"):
-        assert deps[name]=="=="+pin["llvm"]
+        deps=tomllib.load(stream)["feature"]["cross-tools"]["dependencies"]
+    assert "pefile" in deps and "clang" not in deps
+    base=w.llvm_bin().parent.name
+    assert w.selected_llvm_member(base+"/bin/llvm-lib")
+    assert w.selected_llvm_member(base+"/lib/clang/21/include/stddef.h")
+    assert w.selected_llvm_member(base+"/lib/libLLVM.so.21")
+    assert not w.selected_llvm_member(base+"/lib/libLLVM.a")
+    assert not w.selected_llvm_member(base+"/bin/../../outside")
+    assert not w.selected_llvm_member("other/bin/clang-cl")
+
+
+def test_llvm_tools_reject_incomplete_distribution(tmp_path):
+    from scripts import cross_windows as w
+    directory=tmp_path/"bin"
+    directory.mkdir()
+    with pytest.raises(RuntimeError, match="lacks clang-cl"):
+        w.llvm_tools(directory)
+
 
 
 def test_missing_toolchain_binary_rejected(tmp_path):
