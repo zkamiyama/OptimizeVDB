@@ -6,6 +6,7 @@ on:
       - 'sdk/**'
       - 'scripts/build_sdk.py'
       - 'scripts/cross_windows.py'
+      - 'scripts/sdk_header_overlay.py'
       - 'scripts/cross_dependency_matrix.py'
       - 'pixi.toml'
       - 'pixi.lock'

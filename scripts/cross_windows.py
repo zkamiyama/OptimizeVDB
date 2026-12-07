@@ -20,11 +20,13 @@ import tempfile
 import urllib.request
 
 from scripts import build_sdk as sdk, sdk_layout, cross_artifact as artifact
+from scripts.sdk_header_overlay import header_overlay
 
 ROOT = sdk.ROOT
 BUILD = ROOT / "build"
 SDK = BUILD / "sdk-cross-win64"
 SYSROOT = BUILD / "xwin"
+HEADER_OVERLAY = BUILD / "windows-sdk-headers.vfs.json"
 PAYLOAD = BUILD / "cross-windows"
 ARCHIVE = BUILD / "cross-windows.tar"
 QUALIFIED = BUILD / "cross-qualified.json"
@@ -47,7 +49,7 @@ def source_inputs():
     paths = subprocess.check_output(["git", "ls-files", "-z", "--",
         "CMakeLists.txt", "pixi.toml", "sdk", "native", "renderer",
         "scripts/build_sdk.py", "scripts/sdk_layout.py", "scripts/cross_windows.py",
-        "scripts/cross_artifact.py", "packaging/launcher",
+        "scripts/cross_artifact.py", "scripts/sdk_header_overlay.py", "packaging/launcher",
         "packaging/windows-utf8.manifest", "optimizevdb/sdk_runtime.py"], cwd=ROOT)
     names = [p for p in paths.decode("utf-8").split("\0") if p and not p.endswith("pixi.lock")]
     return {name: hashlib.sha256((ROOT/name).read_bytes().replace(b"\r\n",b"\n")).hexdigest()
@@ -115,7 +117,11 @@ def setup_sysroot():
         case_alias(windows/"Lib"/versions["windows_sdk"]/"um/x64",name)
     fingerprint=sysroot_fingerprint(SYSROOT)
     require(fingerprint==TOOLCHAIN_PIN["sysroot_sha256"], "Pinned Microsoft sysroot bytes differ; review and explicitly update the pin")
+    # Generate a derived compiler-only view after checking the unchanged SDK.
+    # Do not put the view inside the fingerprinted sysroot or transfer it.
+    HEADER_OVERLAY.write_bytes(header_overlay(SYSROOT, versions))
     values={"OVDB_XWIN_ROOT":str(SYSROOT), "OVDB_XWIN_FINGERPRINT":fingerprint,
+            "OVDB_SDK_HEADER_OVERLAY":str(HEADER_OVERLAY),
             "WindowsSdkDir":str(windows)+"/", "WindowsSDKVersion":versions["windows_sdk"],
             "OVDB_LLVM_BIN":str(llvm_bin())}
     print(json.dumps({"xwin":XWIN_SHA256,"versions":versions,"sysroot_sha256":fingerprint}),flush=True)
@@ -243,6 +249,11 @@ def compiler_identity():
     require(fp==TOOLCHAIN_PIN["sysroot_sha256"],"Missing exact pinned xwin fingerprint; run sysroot first")
     versions=sdk_versions(root)
     validate_sdk_versions(versions)
+    overlay=Path(os.environ["OVDB_SDK_HEADER_OVERLAY"])
+    require(overlay.resolve()==HEADER_OVERLAY.resolve() and overlay.is_file(),
+            "Missing generated Windows SDK header view; run sysroot first")
+    require(overlay.read_bytes()==header_overlay(root, versions),
+            "Windows SDK header view does not match verified sysroot")
     tools={}
     for name in LLVM_TOOLS:
         path=check_llvm_tool(name)
@@ -260,7 +271,8 @@ def compiler_identity():
     return {"host":"linux-x64","target":"windows-x64","tools":tools,
             "packages":packages,"cpu_baseline":TOOLCHAIN_PIN["cpu_baseline"],
             "llvm":TOOLCHAIN_PIN["llvm"],"llvm_archive_sha256":TOOLCHAIN_PIN["llvm_sha256"],
-            "xwin":XWIN_SHA256,"sysroot_sha256":fp,**versions}
+            "xwin":XWIN_SHA256,"sysroot_sha256":fp,
+            "header_lookup":"sdk-only-case-insensitive-vfs-v1",**versions}
 
 
 def build_identity():
@@ -314,7 +326,8 @@ def produce(jobs):
     sdk.build(SDK,jobs)
     launcher=SDK/"launcher-build"
     run("cmake","-S",ROOT/"packaging/launcher","-B",launcher,"-G","Ninja",
-        "-DCMAKE_BUILD_TYPE=Release",f"-DCMAKE_TOOLCHAIN_FILE={ROOT/'sdk/toolchains/windows-clang.cmake'}")
+        "-DCMAKE_BUILD_TYPE=Release",f"-DCMAKE_TOOLCHAIN_FILE={ROOT/'sdk/toolchains/windows-clang.cmake'}",
+        f"-DOVDB_SDK_HEADER_OVERLAY={os.environ['OVDB_SDK_HEADER_OVERLAY']}")
     run("cmake","--build",launcher,"--parallel",jobs)
     if PAYLOAD.exists():
         shutil.rmtree(PAYLOAD)

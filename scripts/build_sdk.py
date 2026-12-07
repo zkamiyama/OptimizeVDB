@@ -71,7 +71,8 @@ def cmake_args(root):
         "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL",
         *([f"-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE={SPEC/'toolchains/windows-clang.cmake'}",
            f"-DOVDB_TARGET_PREFIX={root/'install'}",
-           f"-DOVDB_XWIN_ROOT={os.environ['OVDB_XWIN_ROOT']}"] if cross_host() else
+           f"-DOVDB_XWIN_ROOT={os.environ['OVDB_XWIN_ROOT']}",
+           f"-DOVDB_SDK_HEADER_OVERLAY={os.environ['OVDB_SDK_HEADER_OVERLAY']}"] if cross_host() else
           ["-DCMAKE_C_FLAGS_INIT=/arch:AVX2", "-DCMAKE_CXX_FLAGS_INIT=/arch:AVX2"]),
     ]
 
@@ -132,6 +133,7 @@ def compiler_identity():
 def sdk_identity():
     inputs = [p for p in sorted(SPEC.rglob("*")) if p.is_file()]
     inputs += [ROOT / "scripts/build_sdk.py", ROOT / "scripts/sdk_layout.py",
+               ROOT / "scripts/sdk_header_overlay.py", ROOT / "scripts/cross_windows.py",
                ROOT / "optimizevdb/sdk_runtime.py", ROOT / "pixi.toml"]
     record = {"compiler": compiler_identity(), "sources": PINS,
               "inputs": {p.relative_to(ROOT).as_posix(): sdk_layout.digest(p) for p in inputs}}

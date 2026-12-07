@@ -47,7 +47,7 @@ jobs:
       - name: Resolve host-only build tools
         run: pixi install --locked -e cross-build
       - name: Test cross artifact and existing SDK contracts
-        run: pixi run -e cross-build python -m pytest -q tests/test_cpu_baseline.py tests/test_cross_artifact.py tests/test_cross_dependency_matrix.py tests/test_sdk_layout.py tests/test_sdk_backport.py tests/test_renderer_build.py
+        run: pixi run -e cross-build python -m pytest -q tests/test_sdk_header_overlay.py tests/test_cpu_baseline.py tests/test_cross_artifact.py tests/test_cross_dependency_matrix.py tests/test_sdk_layout.py tests/test_sdk_backport.py tests/test_renderer_build.py
       - name: Require owner approval for SDK use and binary transfer
         shell: bash
         run: |

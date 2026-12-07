@@ -47,6 +47,12 @@ message(STATUS "OVDB_WINDOWS_X86_64_V3_OK")
 enable_language(RC)
 add_library(ovdb-toolchain-dll SHARED boundary.cpp probe.rc)
 target_compile_features(ovdb-toolchain-dll PRIVATE cxx_std_20)
+# Exercise actual SDK header case lookup in PCH creation and consumption.
+if(NOT OVDB_SDK_HEADER_OVERLAY)
+  message(FATAL_ERROR "Gate 0 requires the derived Windows SDK header view")
+endif()
+target_precompile_headers(ovdb-toolchain-dll PRIVATE
+  "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/probe-pch.hpp>")
 # Compile with the actual named OpenUSD warning options under clang-cl.
 target_compile_options(ovdb-toolchain-dll PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:-Wno-deprecated;-Wno-deprecated-declarations;-Wno-unused-local-typedefs>")
