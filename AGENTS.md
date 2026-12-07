@@ -29,3 +29,5 @@
 - For Windows cross vcpkg port incompatibilities, use exact upstream git-tree overlays with checked patch context; never mutate the pinned registry or disable required dependency features to make a gate pass. On failure preserve the nonzero status, identify direct versus cascaded failures and print bounded compiler/configure diagnostics for every directly failed port. Do not upload proprietary SDK files or raw build trees.
 
 - Use Windows isolated dependency diagnostics for cross-SDK triage: enumerate the actual full resolved vcpkg plan, isolate every target/host port, preserve version and root features, continue independent failures and aggregate exact coverage. Missing reports, mismatched plans and blocked cases must not be reported as successful. Diagnostic-only builds do not replace the integrated qualified runtime pipeline.
+
+- Batch-fix all direct failures from the isolated dependency report. Preserve CPU baseline and TBB/hwloc topology features. Review the cross-only hwloc adapter against upstream Visual Studio source/configuration membership on updates; validate the actual binding at target execution. No Windows compiler fallback.

@@ -1,0 +1,10 @@
+{
+  "edits": [
+    {
+      "file": "portfile.cmake",
+      "old": "if(VCPKG_TARGET_ARCHITECTURE STREQUAL \"wasm32\")",
+      "new": "if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)\n    foreach(resource IN ITEMS jpeg turbojpeg)\n        vcpkg_replace_string(\"${SOURCE_PATH}/win/${resource}.rc.in\"\n            [=[#include \"Winver.h\"]=] [=[#include \"winver.h\"]=])\n    endforeach()\nendif()\n\nif(VCPKG_TARGET_ARCHITECTURE STREQUAL \"wasm32\")"
+    }
+  ],
+  "tree": "c6ed1937a4a4ca36b7b1d98e5da68c63d4fa8dfa"
+}

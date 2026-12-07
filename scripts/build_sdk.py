@@ -275,6 +275,11 @@ CROSS_PORT_TREES = {
     "opengl": "c3ae71738f88449ebcd781cef60d9a253fa091d4",
     "vcpkg-tool-meson": "78475c1c9137887a9451f8bb9d953c35a18df2e7",
     "libpng": "129ad6200060f2e0cce22d36b954d7dff9dc4f8a",
+    "blosc": "decfcf3c48609befc884d195937456a1c9676248",
+    "openexr": "12b661c259e9af7babc5e9c5ad1fde58c18d3f03",
+    "libjpeg-turbo": "c6ed1937a4a4ca36b7b1d98e5da68c63d4fa8dfa",
+    "hwloc": "d04b47d9100fc1fb01c6c0e09cab47cdf398645d",
+    "tbb": "290e22cf60b29f52a48f868b8091866df09e5bbe",
 }
 
 
@@ -302,6 +307,10 @@ def prepare_cross_ports(root, registry):
         spec = json.loads(patch.read_text(encoding="utf-8"))
         if spec["tree"] != tree:
             raise RuntimeError(f"Cross overlay tree mismatch: {name}")
+        for name_in_port, source in spec.get("files", {}).items():
+            if (dest / name_in_port).exists():
+                raise RuntimeError(f"Overlay file would replace upstream: {name_in_port}")
+            shutil.copyfile(SPEC / "patches" / source, dest / name_in_port)
         for edit in spec["edits"]:
             file = dest / edit["file"]
             text = file.read_text(encoding="utf-8")
