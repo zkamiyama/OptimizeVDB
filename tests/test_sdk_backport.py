@@ -64,3 +64,33 @@ def test_openusd_checkout_and_backport_are_repeatable_with_crlf(monkeypatch, tmp
         assert (usd / "example.txt").read_bytes() == changed
         assert (usd / "added.h").read_bytes() == b"header\n"
         assert set(git("diff", "--cached", "--name-only", cwd=usd).splitlines()) == {b"example.txt", b"added.h"}
+
+
+def test_cross_port_patch_rejects_changed_context():
+    import pytest
+    assert build_sdk.replace_once("a old b", "old", "new") == "a new b"
+    for text in ("no match", "old old"):
+        with pytest.raises(RuntimeError, match="patch context changed"):
+            build_sdk.replace_once(text, "old", "new")
+
+
+def test_cross_port_overlay_specs_pin_versions():
+    import json
+    for name, tree in build_sdk.CROSS_PORT_TREES.items():
+        path = build_sdk.SPEC / "patches" / f"cross-{name}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        assert record["tree"] == tree
+        assert record["edits"]
+        for edit in record["edits"]:
+            assert edit["old"] != edit["new"]
+
+
+def test_dependency_diagnostics():
+    line = "error: building libpng:ovdb-x64-windows-clang failed with: BUILD_FAILED"
+    assert build_sdk.PORT_FAILURE.search(line).groups() == (
+        "libpng", "ovdb-x64-windows-clang", "BUILD_FAILED")
+    output = "\n".join(["unrelated"] * 50 + ["compile foo.c", "fatal error: bad path",
+                                               "context line", "ninja: build stopped"])
+    excerpt = build_sdk.diagnostic_excerpt(output)
+    assert "compile foo.c" in excerpt and "fatal error: bad path" in excerpt
+    assert len(excerpt.splitlines()) < 12

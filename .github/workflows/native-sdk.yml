@@ -129,6 +129,7 @@ jobs:
             build/windows-cross-gates.json
             build/sdk-cross-win64/toolchain-build.json
             build/sdk-cross-win64/dependencies-build.json
+            build/sdk-cross-win64/vcpkg-result.json
             build/cross-windows/cross-manifest.json
             build/sdk-cross-win64/sdk-build.json
             build/sdk-cross-win64/renderer-build.json

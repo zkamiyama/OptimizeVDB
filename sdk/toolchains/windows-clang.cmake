@@ -31,6 +31,10 @@ endif()
 # calling vcpkg port is configured with CMAKE_BUILD_TYPE=Release.
 set(CMAKE_TRY_COMPILE_CONFIGURATION Release CACHE STRING "Windows cross CRT probe configuration" FORCE)
 foreach(lang C CXX)
+  # Non-CMake port helpers read the flags but not CMAKE_*_COMPILER_TARGET.
+  if(NOT CMAKE_${lang}_FLAGS MATCHES "--target=")
+    string(APPEND CMAKE_${lang}_FLAGS " --target=x86_64-pc-windows-msvc")
+  endif()
   if(NOT CMAKE_${lang}_FLAGS MATCHES "no-default-config")
     string(APPEND CMAKE_${lang}_FLAGS " --no-default-config")
   endif()

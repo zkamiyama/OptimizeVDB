@@ -1,0 +1,10 @@
+{
+  "tree": "129ad6200060f2e0cce22d36b954d7dff9dc4f8a",
+  "edits": [
+    {
+      "file": "portfile.cmake",
+      "old": "string(COMPARE EQUAL \"${VCPKG_LIBRARY_LINKAGE}\" \"dynamic\" PNG_SHARED)",
+      "new": "# The upstream generated script substitutes compiler flags as raw CMake\n# tokens, preserving embedded quotes in /winsysroot. Parse as a host command\n# line instead, so clang receives the real path rather than literal quotes.\nif(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)\n    vcpkg_replace_string(\"${SOURCE_PATH}/scripts/cmake/genout.cmake.in\"\n        [=[set(CMAKE_C_FLAGS @CMAKE_C_FLAGS@)]=]\n        [=[set(CMAKE_C_FLAGS [==[@CMAKE_C_FLAGS@]==])\nseparate_arguments(CMAKE_C_FLAGS NATIVE_COMMAND \"${CMAKE_C_FLAGS}\")]=])\nendif()\n\nstring(COMPARE EQUAL \"${VCPKG_LIBRARY_LINKAGE}\" \"dynamic\" PNG_SHARED)"
+    }
+  ]
+}

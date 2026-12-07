@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 from optimizevdb.sdk_runtime import library_dirs, plugin_dirs
@@ -265,6 +268,116 @@ def prepare_toolchain(root):
     stamp.write_text(json.dumps(record(),indent=2)+"\n",encoding="utf-8")
 
 
+# These tree objects are the exact versions selected by the pinned baseline.
+# Extract and patch only these ports; never modify the downloaded registry or
+# relax its version pin. Overlay content is part of the SDK input identity.
+CROSS_PORT_TREES = {
+    "opengl": "c3ae71738f88449ebcd781cef60d9a253fa091d4",
+    "vcpkg-tool-meson": "78475c1c9137887a9451f8bb9d953c35a18df2e7",
+    "libpng": "129ad6200060f2e0cce22d36b954d7dff9dc4f8a",
+}
+
+
+def replace_once(text, old, new):
+    if text.count(old) != 1:
+        raise RuntimeError("Pinned cross-port patch context changed: " + old[:120])
+    return text.replace(old, new, 1)
+
+
+def prepare_cross_ports(root, registry):
+    overlay = root / "cross-ports"
+    if overlay.exists():
+        shutil.rmtree(overlay)
+    overlay.mkdir()
+    for name, tree in CROSS_PORT_TREES.items():
+        dest = overlay / name
+        dest.mkdir()
+        # Read the historical tree itself, not a possibly modified checkout.
+        raw = subprocess.check_output(["git", "archive", "--format=tar", tree], cwd=registry)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as stream:
+            stream.extractall(dest, filter="data")
+        if not (dest / "vcpkg.json").is_file():
+            raise RuntimeError(f"Invalid pinned port tree: {name}")
+        patch = SPEC / "patches" / f"cross-{name}.json"
+        spec = json.loads(patch.read_text(encoding="utf-8"))
+        if spec["tree"] != tree:
+            raise RuntimeError(f"Cross overlay tree mismatch: {name}")
+        for edit in spec["edits"]:
+            file = dest / edit["file"]
+            text = file.read_text(encoding="utf-8")
+            file.write_text(replace_once(text, edit["old"], edit["new"]), encoding="utf-8")
+        print(f"Cross overlay {name}: {tree}", flush=True)
+    return overlay
+
+
+PORT_FAILURE = re.compile(r"error: building ([a-z0-9-]+):([a-z0-9-]+) failed with: ([A-Z_]+)")
+DIAGNOSTIC = re.compile(
+    r"fatal error|error:|error [A-Z]+\d+|CMake Error|FAILED:|cannot |not found|"
+    r"undefined (?:symbol|reference)|Exec format error|No such file|ninja:.*failed",
+    re.IGNORECASE,
+)
+
+
+def diagnostic_excerpt(text, limit=18):
+    lines = text.splitlines()
+    hits = [i for i, line in enumerate(lines) if DIAGNOSTIC.search(line)]
+    if not hits:
+        return "\n".join(line[:2000] for line in lines[-limit:])
+    # Preserve nearby context without dumping multi-megabyte configure logs.
+    selected = set()
+    for i in hits[-limit:]:
+        selected.update(range(max(0, i - 1), min(len(lines), i + 4)))
+    return "\n".join(lines[i][:2000] for i in sorted(selected))
+
+
+def run_cross_vcpkg(root, command, env):
+    print("+ " + ascii([str(a) for a in command]), flush=True)
+    failures = {}
+    with subprocess.Popen([str(a) for a in command], cwd=ROOT, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace") as process:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            match = PORT_FAILURE.search(line)
+            if match:
+                port, target, status = match.groups()
+                failures[(port, target)] = status
+        code = process.wait()
+    report = {"exit_code": code, "failures": [
+        {"port": port, "triplet": target, "status": status}
+        for (port, target), status in failures.items()
+    ]}
+    (root / "vcpkg-result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write("\n## Windows dependency gate\n\n")
+            summary.write(f"vcpkg exit code: {code}\n\n")
+            summary.write("| Port | Triplet | Result |\n|---|---|---|\n")
+            for (port, target), status in failures.items():
+                summary.write(f"| {port} | {target} | {status} |\n")
+    if code or failures:
+        for (port, target), status in failures.items():
+            if status.startswith("CASCADED"):
+                continue
+            directory = root / "src/vcpkg/buildtrees" / port
+            print(f"\n=== Actual compiler/configure diagnostics: {port}:{target} ({status}) ===",
+                  flush=True)
+            candidates = sorted(
+                p for p in directory.glob("*.log")
+                if p.is_file() and target in p.name and
+                p.name.endswith(("-err.log", "-out.log", "-config.log", "-meson-log.txt.log"))
+            )
+            if not candidates:
+                print("No retained detailed log files for this port", flush=True)
+            for path in candidates:
+                # Only diagnostic excerpts go to Actions output. Never archive
+                # SDK headers, import libraries, source trees or raw build dirs.
+                excerpt = diagnostic_excerpt(path.read_text(encoding="utf-8", errors="replace"))
+                if excerpt:
+                    print(f"--- {path.name} ---\n{excerpt}", flush=True)
+        raise subprocess.CalledProcessError(code or 1, command)
+
+
 def prepare_dependencies(root, jobs):
     root.mkdir(parents=True,exist_ok=True)
     vcpkg_exe=bootstrap_vcpkg(root)
@@ -288,11 +401,16 @@ def prepare_dependencies(root, jobs):
     # Collect independent port failures in one run instead of discovering
     # them one CI invocation at a time. vcpkg still returns nonzero if any
     # required port fails, so no SDK stamp or later gate can be produced.
-    cross_diagnostics = ["--keep-going"] if cross_host() else []
-    run(vcpkg_exe, "install", f"--x-manifest-root={SPEC}",
+    command = [vcpkg_exe, "install", f"--x-manifest-root={SPEC}",
         f"--x-install-root={root / 'deps'}", f"--overlay-triplets={SPEC / 'triplets'}",
         f"--triplet={triplet()}", f"--host-triplet={host_triplet()}", "--disable-metrics",
-        "--clean-after-build", *cross_diagnostics, env=env)
+        "--clean-after-build"]
+    if cross_host():
+        overlay = prepare_cross_ports(root, vcpkg_exe.parent)
+        command += [f"--overlay-ports={overlay}", "--keep-going"]
+        run_cross_vcpkg(root, command, env)
+    else:
+        run(*command, env=env)
     stamp.write_text(json.dumps({"fingerprint":identity,"status_sha256":sdk_layout.digest(status)},indent=2)+"\n",encoding="utf-8")
 
 

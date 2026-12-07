@@ -25,3 +25,5 @@
 - Both Pixi workspace locks are tracked. CI uses Pixi v0.86.0 with PIXI_LOCKED=true; regenerate and commit locks explicitly when changing manifests. Do not restore the one-time lock writer or allow CI to silently resolve a new dependency graph.
 
 - Preserve resource compilation in Windows cross builds: CMake's RC preprocessing does not inherit C/C++ /winsysroot flags. Supply both the pinned MSVC include directory and Windows SDK include directories in CMAKE_RC_FLAGS. Gate 0 must exercise VERSIONINFO and CRT headers. Cross vcpkg uses --keep-going for independent-port diagnostics, but any required failure blocks downstream gates and cache qualification.
+
+- For Windows cross vcpkg port incompatibilities, use exact upstream git-tree overlays with checked patch context; never mutate the pinned registry or disable required dependency features to make a gate pass. On failure preserve the nonzero status, identify direct versus cascaded failures and print bounded compiler/configure diagnostics for every directly failed port. Do not upload proprietary SDK files or raw build trees.
