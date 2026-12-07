@@ -51,6 +51,8 @@ def header_overlay(root, versions):
         tree = directory(path, set())
         tree["name"] = str(path)
         roots.append(tree)
+    # External names ensure depfiles refer to real files on Linux, not
+    # nonexistent paths with the spelling of the include directive.
     return (json.dumps({"version": 0, "case-sensitive": False,
-                        "use-external-names": False, "roots": roots},
+                        "use-external-names": True, "roots": roots},
                        sort_keys=True, indent=2) + "\n").encode("utf-8")

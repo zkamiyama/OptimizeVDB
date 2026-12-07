@@ -32,10 +32,12 @@ def test_sdk_overlay_is_deterministic_and_does_not_modify_inputs(tmp_path):
     assert before == {p.relative_to(sdk): p.read_bytes() for p in sdk.rglob("*") if p.is_file()}
     doc = json.loads(result)
     assert doc["case-sensitive"] is False
-    assert doc["use-external-names"] is False
+    assert doc["use-external-names"] is True
     assert len(doc["roots"]) == 2
-    assert str(crt) in result.decode()
-    assert str(um / "memoryapi.h") in result.decode()
+    assert doc["roots"][0]["name"] == str(crt.resolve())
+    um_node = next(node for node in doc["roots"][1]["contents"] if node["name"] == "um")
+    mem = next(node for node in um_node["contents"] if node["name"] == "memoryapi.h")
+    assert mem["external-contents"] == str((um / "memoryapi.h").resolve())
 
 
 def test_sdk_overlay_case_alias_and_collision(tmp_path):
@@ -47,9 +49,11 @@ def test_sdk_overlay_case_alias_and_collision(tmp_path):
         alias.symlink_to("memoryapi.h")
     except OSError:
         pytest.skip("Host cannot create symbolic links")
-    doc = header_overlay(sdk, VERSIONS).decode()
-    assert str(um / "memoryapi.h") in doc
-    assert '"name": "Memoryapi.h"' not in doc
+    doc = json.loads(header_overlay(sdk, VERSIONS))
+    um_node = next(node for node in doc["roots"][1]["contents"] if node["name"] == "um")
+    mem = next(node for node in um_node["contents"] if node["name"] == "memoryapi.h")
+    assert mem["external-contents"] == str((um / "memoryapi.h").resolve())
+    assert all(node["name"] != "Memoryapi.h" for node in um_node["contents"])
     alias.unlink()
     alias.write_text("different contents\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="Ambiguous SDK header case"):
@@ -89,7 +93,13 @@ def test_clang_cl_pch_case_lookup(tmp_path):
     before = subprocess.run(base + create, cwd=tmp_path, capture_output=True, text=True)
     assert before.returncode != 0 and "Memoryapi.h" in before.stderr
     flags = base + ["/clang:-ivfsoverlay", f"/clang:{overlay}"]
-    subprocess.run(flags + create, cwd=tmp_path, check=True, capture_output=True, text=True)
+    subprocess.run(flags + ["/clang:-MD", "/clang:-MFprobe.d"] + create,
+                   cwd=tmp_path, check=True, capture_output=True, text=True)
+    # CMake/Ninja must see physical, existing paths, not virtual spellings.
+    deps = (tmp_path / "probe.d").read_text(encoding="utf-8").replace("\\ ", " ")
+    assert str((um / "memoryapi.h").resolve()) in deps
+    assert str((um / "gl/glu.h").resolve()) in deps
+    assert str((crt / "example.h").resolve()) in deps
     subprocess.run(flags + ["/Yupch.h", "/FIpch.h", "/Fpprobe.pch",
                             "/Fouse.obj", "--", "use.cpp"],
                    cwd=tmp_path, check=True, capture_output=True, text=True)
