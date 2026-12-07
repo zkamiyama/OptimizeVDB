@@ -55,9 +55,13 @@ def approval_for(tag, sha, root=ROOT, raw=None):
     locks = approval.get("locks", {})
     require(isinstance(locks, dict) and set(locks) == set(SUFFIXES), "Review must cover all three runners")
     for runner, record in locks.items():
-        require(isinstance(record, dict) and set(record) == {"app", "renderer"} and
+        expected = {"app", "renderer", "python_runtime"} if runner == "windows-2022" else {"app", "renderer"}
+        require(isinstance(record, dict) and set(record) == expected and
                 all(isinstance(v, str) and HEX.fullmatch(v) for v in record.values()),
                 f"Missing or invalid reviewed lock hashes: {runner}")
+    python_lock = root / "packaging/python-runtime-win64.json"
+    require(python_lock.is_file() and sha256(python_lock) == locks["windows-2022"]["python_runtime"],
+            "Windows standalone Python runtime lock differs from redistribution review")
     compliance = root / "packaging" / "rc-compliance" / tag
     require((root / "LICENSE").is_file() and (root / "LICENSING.md").is_file(), "Project license files missing")
     require((compliance / "README.md").is_file() and (compliance / "README.md").stat().st_size > 0,
@@ -95,6 +99,17 @@ def verified_installer(root, tag, runner, approval):
         expected = approval["locks"][runner][key]
         require(path.is_file() and copied.is_file() and sha256(path) == sha256(copied) == expected,
                 f"Resolved {runner} {key} lock differs from redistribution review")
+    if runner == "windows-2022":
+        python_lock = root / "packaging/python-runtime-win64.json"
+        copied = notices / python_lock.name
+        expected = approval["locks"][runner]["python_runtime"]
+        require(report.get("installer_provider") == "inno" and report.get("python_runtime") == "standalone",
+                "Windows RC must use the reviewed Inno/Python runtime")
+        require(copied.is_file() and sha256(python_lock) == sha256(copied) == expected,
+                "Windows Python runtime lock differs from redistribution review")
+        manifest = json.loads((notices / "python-runtime-manifest.json").read_text(encoding="utf-8"))
+        require(manifest.get("lock_sha256") == expected and bool(manifest.get("files")),
+                "Missing standalone Python runtime inventory")
     render = json.loads((root / "render-smoke.json").read_text(encoding="utf-8"))
     require(render.get("renderer") == "hdCycles" and render.get("device", {}).get("backend") == "CPU" and
             render.get("volume_signal", 0) > 0.01 and render.get("lossless_max_abs", 1) < 0.005 and

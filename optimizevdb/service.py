@@ -15,6 +15,7 @@ import time
 
 from .worker_process import popen_worker, windows_worker_environment
 from .sdk_runtime import is_sdk, library_dirs, worker_root
+from .app_runtime import installed_root, isolated_worker
 
 try:
     import psutil
@@ -64,8 +65,8 @@ def worker_path(explicit: Path | None = None) -> Path:
         path = Path(explicit)
     elif os.environ.get("OPTIMIZEVDB_WORKER"):
         path = Path(os.environ["OPTIMIZEVDB_WORKER"])
-    elif getattr(sys, "frozen", False):
-        path = worker_root(Path(sys.executable).parent, "native") / name
+    elif installed_root() is not None:
+        path = worker_root(installed_root(), "native") / name
     else:
         path = Path(__file__).resolve().parents[1] / "build/native" / name
     if not path.is_file():
@@ -79,7 +80,7 @@ class Cancelled(RuntimeError):
 
 def worker_environment(worker: Path) -> dict:
     env = os.environ.copy()
-    if getattr(sys, "frozen", False) or is_sdk(worker.parent):
+    if isolated_worker(worker):
         parent = str(worker.parent)
         if os.name == "nt":
             env = windows_worker_environment(env, library_dirs(worker.parent))

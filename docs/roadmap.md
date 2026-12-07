@@ -25,3 +25,7 @@ All six phases have code or workflow coverage on the development branch. This is
 ## Source SDK migration gate
 
 Windows first: validate pinned source SDK, real relocated USD stage, unchanged optimizer semantics, CPU rendering and persistent Hydra revisions, actual NSIS installation. Then route Windows distribution to the new SDK with an updated license/lock approval; extend the same contract to Linux and macOS and test GPU-specific SDKs independently. The existing required matrices remain active during migration. No stable or RC release is implied by the new proof code.
+
+## Optimized build pipeline gate
+
+Qualify the portable Python / Inno Setup Windows installer, Clang/mold Linux and Clang-cl/LLD Windows builds, and exact-key native artifact reuse. Use approved native bundles for packaging-only builds; preserve numerical and live-render tests. Establish Linux-to-Windows MSVC-ABI cross compilation with a legally obtained sysroot and verified target SDK, then exercise the same target-side execution gates. Do not equate successful cross linking with runtime acceptance.

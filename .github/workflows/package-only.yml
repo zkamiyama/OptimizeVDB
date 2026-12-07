@@ -1,0 +1,87 @@
+name: Package qualified native runtime
+on:
+  workflow_dispatch:
+    inputs:
+      native_run_id:
+        description: Successful approved Development installer smoke run ID
+        required: true
+        type: string
+      runner:
+        description: Target of the qualified native bundle
+        type: choice
+        options: [ubuntu-24.04, windows-2022, macos-15]
+        required: true
+      native_key:
+        description: Native build identity (64 lowercase hex characters)
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 of the qualified native-bundle.json from the report
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    env:
+      NATIVE_KEY: ${{ inputs.native_key }}
+      NATIVE_MANIFEST: ${{ inputs.manifest_sha256 }}
+      NATIVE_RUN: ${{ inputs.native_run_id }}
+      SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED }}
+      GH_TOKEN: ${{ github.token }}
+      OPTIMIZEVDB_TRACE_RENDER: '1'
+      OPTIMIZEVDB_CI_BACKTRACE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require approved artifact producer
+        shell: bash
+        run: |
+          python -c 'import os,re; assert os.environ["SDK_CACHE_APPROVED"]=="true"; assert re.fullmatch("[0-9]+",os.environ["NATIVE_RUN"]); assert all(re.fullmatch("[0-9a-f]{64}",os.environ[k]) for k in ("NATIVE_KEY","NATIVE_MANIFEST"))'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN" --jq '.conclusion + " " + .path' | grep -Fx 'success .github/workflows/package.yml'
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+          cache: false
+      - name: Resolve packaging tools only (no native dependency SDK)
+        run: pixi install -e sdk-package
+      - name: Install Debian packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev binutils apt-file
+      - uses: actions/download-artifact@v4
+        with:
+          name: qualified-native-${{ inputs.runner }}-${{ inputs.native_key }}
+          run-id: ${{ inputs.native_run_id }}
+          github-token: ${{ github.token }}
+          path: build/incoming
+      - name: Verify native runtime identity and rerun real CPU proof
+        shell: bash
+        run: |
+          pixi run -e sdk-package python -m scripts.native_bundle extract --archive build/incoming/qualified-native.tar
+          pixi run -e sdk-package python -m scripts.native_bundle prove --consume-key "$NATIVE_KEY" --manifest-sha256 "$NATIVE_MANIFEST"
+      - name: Package and test without rebuilding native workers
+        shell: bash
+        run: |
+          args=(--native-bundle build/qualified-native --installer-smoke)
+          if [[ "$RUNNER_OS" == "Linux" ]]; then args+=(--resolve-linux-build-deps); fi
+          pixi run -e sdk-package python -m scripts.package "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-only-report
+          path: |
+            render-smoke.json
+            dist/package-report.json
+            dist/OptimizeVDB/notices/*.json
+            dist/OptimizeVDB/notices/*lock
+            build/qualified-native/native-bundle.json

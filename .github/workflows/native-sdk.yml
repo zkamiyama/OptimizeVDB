@@ -2,7 +2,7 @@ name: Native SDK proof (Windows)
 on:
   push:
     branches: ['**']
-    paths: ['.gitattributes', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'optimizevdb/**', 'renderer/**', 'native/**', 'CMakeLists.txt', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'scripts/render_smoke.py', 'tests/**', 'pixi.toml', 'pixi.lock', '.github/workflows/native-sdk.yml']
+    paths: ['.gitattributes', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'optimizevdb/**', 'renderer/**', 'native/**', 'CMakeLists.txt', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/python_runtime.py', 'scripts/build_config.py', 'scripts/package_environment.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', 'scripts/render_smoke.py', 'tests/**', 'pixi.toml', 'pixi.lock', '.github/workflows/native-sdk.yml']
   workflow_dispatch:
 
 permissions:
@@ -45,7 +45,7 @@ jobs:
             build/sdk/sdk-build.json
           key: native-sdk-windows-x64-${{ steps.sdk-key.outputs.fingerprint }}
       - name: Build or reuse pinned SDK and prove relocated USD Stage
-        run: pixi run -e sdk-package python -m scripts.build_sdk prepare --jobs 2
+        run: pixi run -e sdk-package python -m scripts.build_sdk prepare --jobs 3
       - uses: actions/cache/save@v4
         if: vars.SDK_CACHE_APPROVED == 'true' && steps.sdk-cache.outputs.cache-hit != 'true'
         with:
@@ -66,7 +66,7 @@ jobs:
             build/sdk/renderer-build.json
           key: native-sdk-renderer-windows-x64-${{ steps.renderer-key.outputs.fingerprint }}
       - name: Build optimizer and hdCycles with the same SDK, then real CPU proof
-        run: pixi run -e sdk-package python -m scripts.build_sdk build --jobs 2
+        run: pixi run -e sdk-package python -m scripts.build_sdk build --jobs 4
       - uses: actions/cache/save@v4
         if: vars.SDK_CACHE_APPROVED == 'true' && steps.renderer-cache.outputs.cache-hit != 'true'
         with:
@@ -74,7 +74,7 @@ jobs:
             build/renderer-sdk-CPU
             build/sdk/renderer-build.json
           key: native-sdk-renderer-windows-x64-${{ steps.renderer-key.outputs.fingerprint }}
-      - name: Build and test actual NSIS installer from the verified SDK tree
+      - name: Build and test actual Inno Setup installer from the verified SDK tree
         env:
           OPTIMIZEVDB_TRACE_RENDER: '1'
           OPTIMIZEVDB_CI_BACKTRACE: '1'

@@ -11,7 +11,7 @@ psutil = ">=5.9,<8"
 
 [feature.native.dependencies]
 openvdb = "13.0.*"
-cmake = ">=3.24,<5"
+cmake = ">=3.29,<5"
 ninja = ">=1.11,<2"
 nlohmann_json = ">=3.11,<4"
 tbb-devel = "*"
@@ -21,7 +21,10 @@ zlib = "*"
 libzlib = "*"
 
 [feature.native.target.linux-64.dependencies]
-cxx-compiler = "*"
+clang_linux-64 = ">=20,<24"
+clangxx_linux-64 = ">=20,<24"
+mold = ">=2.40,<4"
+sccache = "*"
 
 [feature.native.target.osx-arm64.dependencies]
 cxx-compiler = "*"
@@ -57,7 +60,7 @@ pefile = "*"
 package = { cmd = "python -m scripts.package", depends-on = ["build"] }
 
 [feature.sdk-tools.dependencies]
-cmake = ">=3.24,<4"
+cmake = ">=3.29,<5"
 ninja = ">=1.11,<2"
 git = "*"
 

@@ -14,7 +14,7 @@ The official RC workflow is .github/workflows/release-rc.yml. It produces a GitH
      "review_url": "https://github.com/zkamiyama/OptimizeVDB/issues/<review-record>",
      "locks": {
        "ubuntu-24.04": {"app": "<SHA-256 of pixi.lock>", "renderer": "<SHA-256 of renderer-pixi.lock>"},
-       "windows-2022": {"app": "<SHA-256 of pixi.lock>", "renderer": "<SHA-256 of renderer-pixi.lock>"},
+       "windows-2022": {"app": "<SHA-256 of pixi.lock>", "renderer": "<SHA-256 of renderer-pixi.lock>", "python_runtime": "<SHA-256 of packaging/python-runtime-win64.json>"},
        "macos-15": {"app": "<SHA-256 of pixi.lock>", "renderer": "<SHA-256 of renderer-pixi.lock>"}
      }
    }
@@ -42,3 +42,5 @@ Do not push a tag until the review materials and RC_APPROVAL are ready. An exist
 OptimizeVDB-0.1.0-rc.1-win64-setup.exe, OptimizeVDB-0.1.0-rc.1-amd64.deb, OptimizeVDB-0.1.0-rc.1-arm64.pkg, per-OS build evidence and manifests, SHA256SUMS.txt, the exact project source archive, patched Cycles source tree and approved redistribution materials. Debian package version uses 0.1.0~rc.1 so final 0.1.0 sorts higher. macOS bundle and receipt retain the numeric base version; RC identity is explicit in the filename and release. This remains unsigned, not notarized, CPU-only, and not certified on production VDBs/DCC versions or physical GPUs. macOS validates the extracted pkg payload, not a full clean-machine Installer session.
 
 Keep the owner review, locks and source materials with every release. A passing CI is not legal clearance or a stable-release signoff.
+
+Windows RC now additionally requires review of the exact standalone CPython archive and wheel hashes in packaging/python-runtime-win64.json, their licenses, Inno Setup, and the private runtime inventory. The old two-lock Windows approval is deliberately rejected. No release is triggered by this migration.

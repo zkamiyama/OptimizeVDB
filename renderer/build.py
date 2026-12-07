@@ -78,6 +78,10 @@ def build(backends, jobs, extra, sdk_root=None):
     dest = ROOT / "build" / (f"renderer-sdk-{tag}" if sdk_root else f"renderer-{tag}")
     prefix = Path(sys.prefix) / ("Library" if os.name == "nt" else "")
     cmake_prefix = [f"-DCMAKE_PREFIX_PATH={prefix}"]
+    if sdk_root is None and backends == {"CPU"}:
+        sys.path.insert(0, str(ROOT))
+        from scripts.build_config import cmake_args as fast_args
+        cmake_prefix += fast_args()
     if sdk_root is not None:
         if os.name != "nt" or backends != {"CPU"}:
             raise RuntimeError("The new native SDK is initially a Windows CPU proof")
@@ -131,7 +135,9 @@ def build(backends, jobs, extra, sdk_root=None):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--backends",nargs="+",choices=["CPU","CUDA","OPTIX","HIP","ONEAPI","METAL"],default=["CPU"])
-    p.add_argument("--jobs",type=int,default=2)
+    sys.path.insert(0,str(ROOT))
+    from scripts.build_config import jobs
+    p.add_argument("--jobs",type=int,default=jobs())
     p.add_argument("--cmake",action="append",default=[],help="Additional CMake -D argument (SDK path etc.)")
     p.add_argument("--sdk-root",type=Path,help="Use the source-built native SDK rather than Pixi C++ packages")
     a=p.parse_args()

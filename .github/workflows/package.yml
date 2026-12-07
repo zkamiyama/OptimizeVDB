@@ -2,7 +2,7 @@ name: Development installer smoke
 on:
   push:
     branches: ['**']
-    paths: ['sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -22,6 +22,11 @@ jobs:
         os: [ubuntu-24.04, windows-2022, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 140
+    env:
+      OPTIMIZEVDB_FAST_BUILD: '1'
+      OPTIMIZEVDB_BUILD_JOBS: '4'
+      OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS: '1'
+      SCCACHE_DIR: ${{ github.workspace }}/build/sccache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,19 +54,55 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gdb dpkg-dev binutils apt-file
           gdb --version
-      - name: Verify packaged runtime environment before native build
-        run: pixi run -e package python -m pytest -q tests/test_package_environment.py tests/test_worker_process.py
+      - name: Resolve the exact native and application lock files
+        shell: bash
+        run: |
+          pixi install -e package
+          pixi install --manifest-path renderer/pixi.toml
+      - name: Verify packaging and runtime integrity contracts
+        run: pixi run -e package python -m pytest -q tests/test_package_environment.py tests/test_worker_process.py tests/test_package_plugins.py tests/test_python_runtime.py tests/test_native_bundle.py tests/test_rc_release.py
+      - name: Fingerprint the target SDK and native build inputs
+        id: native-key
+        shell: bash
+        run: |
+          key=$(pixi run -e package python -m scripts.native_bundle key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: native-cache
+        if: vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == ''
+        with:
+          path: build/qualified-native
+          key: qualified-native-${{ matrix.os }}-${{ steps.native-key.outputs.key }}
       - name: Build pinned OpenUSD and hdCycles CPU renderer
-        env:
-          OPTIMIZEVDB_RENDER_DEBUG_SYMBOLS: "1"
+        if: steps.native-cache.outputs.cache-hit != 'true'
         run: pixi run --manifest-path renderer/pixi.toml build
-      - name: Build optimizer in packaging environment
+      - name: Build optimizer
+        if: steps.native-cache.outputs.cache-hit != 'true'
         run: pixi run -e package build
-      - name: Verify real CPU render using the built native optimizer
-        env:
-          OPTIMIZEVDB_TRACE_RENDER: "1"
-          OPTIMIZEVDB_CI_BACKTRACE: "1"
-        run: pixi run -e package python -m scripts.render_smoke
+      - name: Qualify relocated native runtime
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: pixi run -e package python -m scripts.native_bundle prepare
+      - name: Verify exact native bundle and repeat real CPU render
+        run: pixi run -e package python -m scripts.native_bundle prove
+      - uses: actions/cache/save@v4
+        if: vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == '' && steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/qualified-native
+          key: qualified-native-${{ matrix.os }}-${{ steps.native-key.outputs.key }}
+      - uses: actions/cache/restore@v4
+        id: python-cache
+        if: runner.os == 'Windows' && vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == ''
+        with:
+          path: build/python-runtime
+          key: private-python-win64-${{ hashFiles('packaging/python-runtime-win64.json', 'scripts/python_runtime.py') }}
+      - name: Prepare and verify the standalone Python runtime
+        if: runner.os == 'Windows'
+        run: pixi run -e package python -m scripts.python_runtime
+      - uses: actions/cache/save@v4
+        if: runner.os == 'Windows' && vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == '' && steps.python-cache.outputs.cache-hit != 'true'
+        with:
+          path: build/python-runtime
+          key: private-python-win64-${{ hashFiles('packaging/python-runtime-win64.json', 'scripts/python_runtime.py') }}
       - name: Build and smoke-test native installer (reuse compiled workers)
         shell: bash
         env:
@@ -69,11 +110,22 @@ jobs:
           OPTIMIZEVDB_TRACE_RENDER: "1"
           OPTIMIZEVDB_CI_BACKTRACE: "1"
         run: |
-          args=(--installer-smoke)
+          args=(--installer-smoke --native-bundle build/qualified-native)
           if [[ "$RUNNER_OS" == "Linux" ]]; then args+=(--resolve-linux-build-deps); fi
           if [[ -n "$RC_TAG" ]]; then args+=(--rc-tag "$RC_TAG"); fi
           pixi run -e package python -m scripts.package "${args[@]}"
-      # Ordinary development CI remains report-only.
+      # Keep executable artifacts private to the runner until owner review.
+      # An approved immutable runtime artifact may feed a packaging-only run.
+      - name: Archive qualified runtime with file permissions
+        if: vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == ''
+        run: pixi run -e package python -m scripts.native_bundle archive
+      - uses: actions/upload-artifact@v4
+        if: vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == ''
+        with:
+          name: qualified-native-${{ matrix.os }}-${{ steps.native-key.outputs.key }}
+          path: build/qualified-native.tar
+          compression-level: 1
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: package-report-${{ matrix.os }}
@@ -82,6 +134,8 @@ jobs:
             dist/package-report.json
             dist/OptimizeVDB/notices/*.json
             dist/OptimizeVDB/notices/*lock
+            build/qualified-native/native-bundle.json
+            build/qualified-native/qualified-render.json
       - name: Collect approved tested RC assets
         if: inputs.rc_tag != ''
         shell: bash

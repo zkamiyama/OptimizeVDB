@@ -19,6 +19,9 @@ def fixture(tmp_path):
     (review / "README.md").write_text("reviewed materials")
     approval = {"tag": TAG, "sha": SHA, "review_url": "https://example.org/review",
                 "locks": {r: {"app": "b" * 64, "renderer": "c" * 64} for r in rc.SUFFIXES}}
+    python_lock = root / "packaging/python-runtime-win64.json"
+    python_lock.write_text("{}")
+    approval["locks"]["windows-2022"]["python_runtime"] = rc.sha256(python_lock)
     return root, approval
 
 
@@ -57,7 +60,13 @@ def test_installer_and_reviewed_lock_gate(tmp_path):
         approval["locks"]["windows-2022"][key] = rc.sha256(original)
     installer = root / "dist/OptimizeVDB-0.1.0-rc.1-win64-setup.exe"
     installer.write_bytes(b"tested installer")
-    report = {"installer": installer.name, "release_tag": TAG, "staged_smoke": "passed", "installer_smoke": "passed", **rc.record_file(installer)}
+    python_lock = root / "packaging/python-runtime-win64.json"
+    (notices / python_lock.name).write_bytes(python_lock.read_bytes())
+    (notices / "python-runtime-manifest.json").write_text(json.dumps({
+        "lock_sha256": rc.sha256(python_lock), "files": {"python.exe": "test"}}))
+    report = {"installer": installer.name, "release_tag": TAG, "staged_smoke": "passed",
+              "installer_smoke": "passed", "installer_provider": "inno", "python_runtime": "standalone",
+              **rc.record_file(installer)}
     (root / "dist/package-report.json").write_text(json.dumps(report))
     (root / "render-smoke.json").write_text(json.dumps({"renderer": "hdCycles", "device": {"backend": "CPU"},
         "volume_signal": 0.2, "lossless_max_abs": 0.0, "live_scene_index": {"initial_field_loads": 1}}))

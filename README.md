@@ -53,3 +53,7 @@ To select particular grids for half storage, use `--precision half --half-grid d
 ### Windows source SDK proof
 
 For the new source-built C++ dependency SDK and its independent USD Stage / render / installer verification, see [Native SDK migration](docs/native-sdk.md). The existing platform matrices remain the release gates until migration validation is complete.
+
+### Optimized packaging
+
+The normal Windows development installer now uses Inno Setup and an isolated portable CPython runtime. See [Build and packaging pipeline](docs/build-pipeline.md) for exact native artifact qualification, cache approval, and packaging-only builds.

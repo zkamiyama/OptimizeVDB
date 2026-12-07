@@ -12,7 +12,7 @@ Optimize OpenVDB files/sequences for EmberGen → Blender / Unreal Engine, with 
 | Application | Python shared job planning, process execution, validation, reporting |
 | UI | PySide6 Qt Widgets; no Bun, WebView or WebGPU |
 | Preview | OpenUSD headless Hydra host + upstream hdCycles delegate in isolated processes |
-| Packaging | PyInstaller onedir plus platform installer: Windows NSIS, macOS pkg, Linux deb (experimental) |
+| Packaging | Windows standalone CPython + Inno Setup; macOS/Linux PyInstaller plus pkg/deb during migration |
 | Environment | Pixi default/native; separate renderer manifest, optional CUDA toolchain, vendor SDKs when needed, package environment |
 
 The C++ worker is called as a child process, not via a Python FFI. One frame per worker invocation in the initial slice keeps memory use bounded by the largest frame, not the sequence; persistent workers and bounded parallelism will be benchmarked later.
@@ -50,3 +50,7 @@ Windows frozen-process isolation: the PyInstaller bootloader's SetDllDirectoryW 
 See [Native SDK migration](native-sdk.md). The Windows-first proof uses a pinned vcpkg dependency registry and upstream OpenVDB 13.0.0/OpenUSD 26.05 source builds with Python disabled. Pixi manages development/application tools rather than C++ SDK packages. Both native workers share the same ABI and a single preserved runtime install tree, separate from the frozen GUI's DLL namespace. The actual USD Stage/schema probe precedes the costly Cycles build, then real render and relocated/installed smoke gates remain mandatory. SDK reuse is keyed by compiler and exact inputs; remote binary caches require explicit owner approval. Legacy CI stays in place until the Windows proof is green; no SDK RC until dependency review covers the new SDK. Monolithic USD and other OS/backend migrations are not yet validated.
 
 Dependency selection policy: treat OpenUSD/hdCycles/OpenVDB and their C++ ABI dependencies as one qualified SDK release, not independent latest-version choices. Preserve the known-good Pixi installer baseline while the source-built SDK is qualified. Use small, traceable upstream backports against pinned sources when necessary; do not invent additional providers or relax acceptance gates. Update the SDK deliberately as a unit, separately from application changes.
+
+### Qualified native runtime and portable application
+
+See [Build and packaging pipeline](build-pipeline.md). The existing green Pixi native dependency baseline now has an independent qualified runtime tree (native/renderer, notices, immutable file inventory, real CPU render evidence). Exact input/target/compiler/lock-matched approved artifacts may be reused without rebuilding OpenUSD/Cycles; every consumer repeats the real render and installer smoke. Application files are not part of the native build identity. Windows uses an independent hash-pinned CPython distribution with hash-pinned wheels and small Clang-cl/LLD launchers; no PyInstaller bootloader on the normal Windows path. Native workers remain isolated. Linux uses the target Clang sysroot plus mold and local sccache, while macOS remains native. Full Windows source SDK and Linux-to-Windows C++ cross builds are still qualification gates, not established release capability.

@@ -21,6 +21,10 @@ jobs:
         os: [ubuntu-24.04, windows-2022, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    env:
+      OPTIMIZEVDB_FAST_BUILD: '1'
+      OPTIMIZEVDB_BUILD_JOBS: '4'
+      SCCACHE_DIR: ${{ github.workspace }}/build/sccache
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1

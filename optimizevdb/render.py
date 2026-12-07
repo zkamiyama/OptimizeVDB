@@ -18,6 +18,7 @@ import numpy as np
 from .service import Cancelled
 from .worker_process import popen_worker, windows_worker_environment
 from .sdk_runtime import is_sdk, library_dirs, plugin_dirs, worker_root
+from .app_runtime import installed_root, isolated_worker
 
 @dataclass(frozen=True)
 class RenderOptions:
@@ -38,8 +39,8 @@ def renderer_path():
     name = "optimizevdb-render-worker" + (".exe" if os.name == "nt" else "")
     if os.environ.get("OPTIMIZEVDB_RENDERER"):
         path = Path(os.environ["OPTIMIZEVDB_RENDERER"])
-    elif getattr(sys, "frozen", False):
-        path = worker_root(Path(sys.executable).parent, "renderer") / name
+    elif installed_root() is not None:
+        path = worker_root(installed_root(), "renderer") / name
     else:
         path = Path(__file__).resolve().parents[1] / "build" / "renderer-CPU" / name
     if not path.is_file():
@@ -52,8 +53,9 @@ def renderer_environment(worker):
     # Installed packages carry their own runtime files.
     root=Path(worker).parent
     sdk=is_sdk(root)
-    prefix=None if sdk else os.environ.get("OPTIMIZEVDB_RENDERER_PREFIX")
-    if not sdk and not prefix and not getattr(sys,"frozen",False):
+    isolated=isolated_worker(worker)
+    prefix=None if isolated else os.environ.get("OPTIMIZEVDB_RENDERER_PREFIX")
+    if not isolated and not prefix:
         candidate=Path(__file__).resolve().parents[1]/"renderer"/".pixi"/"envs"/"default"
         if candidate.is_dir():
             prefix=str(candidate)
@@ -73,9 +75,9 @@ def renderer_environment(worker):
         for base in (Path(prefix),Path(prefix)/"Library"):
             plugins.extend((base/"lib/usd",base/"bin/usd",base/"plugin/usd"))
     env["PXR_PLUGINPATH_NAME"]=os.pathsep.join(str(p) for p in plugins if p.is_dir())
-    frozen=getattr(sys,"frozen",False)
+    frozen=isolated
     if os.name=="nt":
-        if frozen or sdk:
+        if isolated:
             env=windows_worker_environment(env, paths)
         else:
             env["PATH"]=os.pathsep.join(paths+[env.get("PATH","")])
