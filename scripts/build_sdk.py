@@ -253,6 +253,18 @@ def prepare(root, jobs):
             path = root / name
             if path.exists():
                 shutil.rmtree(path)
+        if cross_host():
+            # Exercise the pinned vcpkg chainload and real linker before the
+            # dependency graph. Do not force the MSVC runtime in the probe:
+            # legacy ports must inherit the correct release configuration too.
+            probe_dir = root / "toolchain-probe-build"
+            if probe_dir.exists():
+                shutil.rmtree(probe_dir)
+            probe_args = [arg for arg in cmake_args(root)
+                          if not arg.startswith("-DCMAKE_MSVC_RUNTIME_LIBRARY=")]
+            run("cmake", "-S", SPEC / "toolchain-probe", "-B", probe_dir,
+                "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *probe_args,
+                "-DVCPKG_CRT_LINKAGE=dynamic", "-DVCPKG_TARGET_ARCHITECTURE=x64")
         cache = root / "vcpkg-cache"
         cache.mkdir(exist_ok=True)
         env = os.environ.copy()

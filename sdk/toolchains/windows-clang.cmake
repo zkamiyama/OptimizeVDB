@@ -21,6 +21,10 @@ if(DEFINED VCPKG_CRT_LINKAGE AND DEFINED VCPKG_ROOT_DIR AND
    EXISTS "${VCPKG_ROOT_DIR}/scripts/toolchains/windows.cmake")
   include("${VCPKG_ROOT_DIR}/scripts/toolchains/windows.cmake")
 endif()
+# xwin supplies the redistributable release CRT, not the debug CRT.
+# CMake's compiler/ABI probes otherwise default to Debug even when the
+# calling vcpkg port is configured with CMAKE_BUILD_TYPE=Release.
+set(CMAKE_TRY_COMPILE_CONFIGURATION Release CACHE STRING "Windows cross CRT probe configuration" FORCE)
 foreach(lang C CXX)
   if(NOT CMAKE_${lang}_FLAGS MATCHES "winsysroot")
     string(APPEND CMAKE_${lang}_FLAGS " /winsysroot\"${OVDB_XWIN_ROOT}\"")
