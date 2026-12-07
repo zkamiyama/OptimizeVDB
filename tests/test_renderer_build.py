@@ -56,3 +56,10 @@ def test_sdk_patch_uses_imported_tbb_and_keeps_python_optional():
     assert "if(OPTIMIZEVDB_SDK_NO_PYTHON)" in after
     assert "set(TBB_LIBRARIES TBB::tbb)" in after
     assert after.index("else()") < after.index("find_package(Python3 REQUIRED")
+
+
+def test_clang_consumer_uses_gcc_openusd_public_layout():
+    source = configure_upstream("add_subdirectory(src)\n")
+    assert 'OPTIMIZEVDB_USD_GNU_STL_ABI AND CMAKE_SYSTEM_NAME STREQUAL "Linux"' in source
+    assert 'CMAKE_CXX_COMPILER_ID MATCHES "^Clang$"' in source
+    assert source.index("ARCH_HAS_GNU_STL_EXTENSIONS=1") < source.index("add_subdirectory(src)")

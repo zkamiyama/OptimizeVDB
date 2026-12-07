@@ -42,7 +42,7 @@ def target():
 
 
 def source_inputs():
-    paths = [ROOT / "CMakeLists.txt"]
+    paths = [ROOT / "CMakeLists.txt", ROOT / "packaging/windows-utf8.manifest"]
     paths += sorted((ROOT / "native").rglob("*"))
     paths += [p for p in sorted((ROOT / "renderer").iterdir()) if p.is_file() and p.name!="pixi.lock"]
     paths += [ROOT / p for p in ("scripts/build_native.py", "scripts/build_config.py",

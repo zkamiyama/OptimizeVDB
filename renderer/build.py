@@ -46,6 +46,14 @@ def configure_upstream(source: str) -> str:
   add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)
 endif()
 
+# The Linux conda-forge OpenUSD SDK is compiled with GCC. Its public
+# TfHashMap/TfHashSet headers otherwise select a different base class
+# under Clang, even when the C++ standard library is still libstdc++.
+if(OPTIMIZEVDB_USD_GNU_STL_ABI AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_CXX_COMPILER_ID MATCHES "^Clang$")
+  add_compile_definitions(ARCH_HAS_GNU_STL_EXTENSIONS=1)
+endif()
+
 """ + marker, 1)
 
 
@@ -72,6 +80,7 @@ def build(backends, jobs, extra, sdk_root=None):
     app = checkout / "src/app"
     shutil.copy2(HERE / "worker.cpp", app / "optimizevdb_render_worker.cpp")
     shutil.copy2(ROOT/"packaging/windows-utf8.manifest", app/"optimizevdb-windows.manifest")
+    shutil.copy2(HERE/"usd_abi_probe.cpp", app/"optimizevdb_usd_abi_probe.cpp")
     with (app / "CMakeLists.txt").open("a", encoding="utf-8") as f:
         f.write((HERE / "CMakeLists.append.txt").read_text(encoding="utf-8"))
     tag = "-".join(sorted(backends))
@@ -83,6 +92,9 @@ def build(backends, jobs, extra, sdk_root=None):
         sys.path.insert(0, str(ROOT))
         from scripts.build_config import cmake_args as fast_args
         cmake_prefix += fast_args()
+    linux_pixi_usd = sdk_root is None and sys.platform.startswith("linux")
+    if linux_pixi_usd:
+        cmake_prefix.append("-DOPTIMIZEVDB_USD_GNU_STL_ABI=ON")
     if sdk_root is not None:
         sys.path.insert(0, str(ROOT))
         from scripts.build_sdk import cmake_args, cross_host
@@ -116,6 +128,13 @@ def build(backends, jobs, extra, sdk_root=None):
         f"-DPython_EXECUTABLE={sys.executable}",
         *(f"-D{k}={'ON' if v else 'OFF'}" for k,v in flags.items()),
         *architecture_args(prefix, sys.platform, platform.machine()), *extra)
+    if linux_pixi_usd:
+        # A real C++ ABI boundary test before spending time compiling Cycles:
+        # the probe constructs a settings map, passes it to the OpenUSD DLL/so,
+        # then reads a value written by the library. No rendering is mocked.
+        run("cmake", "--build", build_dir, "--target", "optimizevdb-usd-abi-probe",
+            "--parallel", str(jobs))
+        run(build_dir/"ovdb-abi-probe"/"optimizevdb-usd-abi-probe")
     # Host links only public USD/OpenVDB; hdCycles is a dynamically loaded plugin.
     run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","hdCycles","--parallel",str(jobs))
     run("cmake","--build",build_dir,"--parallel",str(jobs))
