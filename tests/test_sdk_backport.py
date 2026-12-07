@@ -94,3 +94,36 @@ def test_dependency_diagnostics():
     excerpt = build_sdk.diagnostic_excerpt(output)
     assert "compile foo.c" in excerpt and "fatal error: bad path" in excerpt
     assert len(excerpt.splitlines()) < 12
+
+
+def test_openimageio_cross_runtime_discovery_guard(tmp_path):
+    """Exercise the actual overlay guard with CMake on both cross and native paths."""
+    import json
+    import shutil
+    import subprocess
+    import pytest
+
+    cmake = shutil.which("cmake")
+    if not cmake:
+        pytest.skip("CMake unavailable")
+    spec = json.loads((build_sdk.SPEC / "patches/cross-openimageio.json").read_text(encoding="utf-8"))
+    text = spec["edits"][0]["new"]
+    # Extract the literal source edit applied by the vcpkg port.
+    import re
+    match = re.search(r"\[=\[(.*?)\]=\]\s*\[=\[(.*?)\]=\]", text, flags=re.S)
+    assert match is not None
+    before, after = match.groups()
+    assert before.strip() == "include (InstallRequiredSystemLibraries)"
+    (tmp_path / "InstallRequiredSystemLibraries.cmake").write_text(
+        'message(STATUS "native CRT lookup invoked")\n', encoding="utf-8")
+    script = tmp_path / "probe.cmake"
+    script.write_text(
+        'list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")\n'
+        + after + '\nmessage(STATUS "ordinary packaging continues")\n',
+        encoding="utf-8")
+    for cross in ("TRUE", "FALSE"):
+        result = subprocess.run(
+            [cmake, f"-DCMAKE_CROSSCOMPILING={cross}", "-P", str(script)],
+            check=True, capture_output=True, text=True)
+        assert "ordinary packaging continues" in result.stdout
+        assert ("native CRT lookup invoked" in result.stdout) == (cross == "FALSE")

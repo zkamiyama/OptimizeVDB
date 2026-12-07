@@ -281,6 +281,7 @@ CROSS_PORT_TREES = {
     "libjpeg-turbo": "c6ed1937a4a4ca36b7b1d98e5da68c63d4fa8dfa",
     "hwloc": "d04b47d9100fc1fb01c6c0e09cab47cdf398645d",
     "tbb": "290e22cf60b29f52a48f868b8091866df09e5bbe",
+    "openimageio": "8213376ec356a67c7f21fa11827900025e9f7c55",
 }
 
 
