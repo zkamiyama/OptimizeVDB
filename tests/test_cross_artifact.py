@@ -9,7 +9,7 @@ from scripts import cross_artifact as c
 
 def fixture(tmp_path):
     root = tmp_path / "cross-windows"
-    for folder, names in (("sdk", c.WORKERS), ("tests", c.PROBES), ("launchers", c.LAUNCHERS)):
+    for folder, names in (("sdk", c.WORKERS), ("tests", (*c.PROBES, c.TOOLCHAIN_DLL)), ("launchers", c.LAUNCHERS)):
         (root / folder).mkdir(parents=True)
         for name in names:
             (root / folder / name).write_bytes(name.encode())
@@ -73,9 +73,13 @@ def test_qualification_requires_real_render_and_installer(tmp_path):
     proof = {"status": "qualified", "manifest_sha256": c.digest(root / c.MARKER),
              "render": {"renderer": "hdCycles", "device": {"backend": "CPU"},
                         "volume_signal": .1, "lossless_max_abs": 0, "world_spread": 0,
-                        "live_scene_index": {"initial_field_loads": 1}},
+                        "live_scene_index": {"initial_field_loads": 1}, "toolchain_probe": "passed"},
              "installer": {"installer_provider": "inno", "staged_smoke": "passed", "installer_smoke": "passed"}}
     c.verify_qualification(root, proof)
+    proof["render"].pop("toolchain_probe")
+    with pytest.raises(RuntimeError, match="Windows DLL ABI proof"):
+        c.verify_qualification(root, proof)
+    proof["render"]["toolchain_probe"] = "passed"
     proof["installer"]["installer_smoke"] = "failed"
     with pytest.raises(RuntimeError, match="installed Inno smoke"):
         c.verify_qualification(root, proof)
@@ -83,3 +87,27 @@ def test_qualification_requires_real_render_and_installer(tmp_path):
     proof["manifest_sha256"] = "b" * 64
     with pytest.raises(RuntimeError, match="Windows-qualified artifact"):
         c.verify_qualification(root, proof)
+
+
+def test_cross_toolchain_pin_contract():
+    import tomllib
+    from scripts import cross_windows as w
+    pin=w.TOOLCHAIN_PIN
+    w.validate_sdk_versions({"crt":pin["crt"], "windows_sdk":pin["windows_sdk"]})
+    with pytest.raises(RuntimeError, match="Unexpected crt"):
+        w.validate_sdk_versions({"crt":"14.99", "windows_sdk":pin["windows_sdk"]})
+    with pytest.raises(RuntimeError, match="Unexpected windows_sdk"):
+        w.validate_sdk_versions({"crt":pin["crt"], "windows_sdk":"10.0.99999"})
+    assert c.HEX.fullmatch(pin["sysroot_sha256"])
+    with (w.ROOT/"pixi.toml").open("rb") as stream:
+        deps=tomllib.load(stream)["feature"]["cross-tools"]["target"]["linux-64"]["dependencies"]
+    for name in ("clang","clangxx","lld","llvm-tools-21"):
+        assert deps[name]=="=="+pin["llvm"]
+
+
+def test_missing_toolchain_binary_rejected(tmp_path):
+    root, identity, record = fixture(tmp_path)
+    (root/"tests"/c.TOOLCHAIN_DLL).unlink()
+    c.seal(root, identity, "a"*40)
+    with pytest.raises(RuntimeError, match="lacks ovdb-toolchain-dll"):
+        c.verify(root, identity["source"], record["key"])

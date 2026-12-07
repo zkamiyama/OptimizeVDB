@@ -9,7 +9,7 @@ if(NOT IS_DIRECTORY "${OVDB_XWIN_ROOT}/VC/Tools/MSVC" OR
 endif()
 # Match LLVM WinMsvc.cmake's explicit tool location; never use ambient
 # /usr/bin LLVM or a target activation wrapper.
-set(OVDB_LLVM_BIN "$ENV{CONDA_PREFIX}/bin" CACHE PATH "Pinned Pixi LLVM binaries")
+set(OVDB_LLVM_BIN "$ENV{OVDB_LLVM_BIN}" CACHE PATH "Pinned Pixi LLVM binaries")
 foreach(pair "C_COMPILER;clang-cl" "CXX_COMPILER;clang-cl" "LINKER;lld-link" "AR;llvm-lib" "RC_COMPILER;llvm-rc" "MT;llvm-mt")
   list(GET pair 0 var)
   list(GET pair 1 exe)

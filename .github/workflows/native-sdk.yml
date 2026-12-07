@@ -122,6 +122,7 @@ jobs:
           name: windows-cross-build-report-attempt-${{ github.run_attempt }}
           path: |
             build/windows-cross-gates.json
+            build/sdk-cross-win64/toolchain-build.json
             build/sdk-cross-win64/dependencies-build.json
             build/cross-windows/cross-manifest.json
             build/sdk-cross-win64/sdk-build.json
@@ -153,10 +154,10 @@ jobs:
         with:
           name: ${{ needs.cross-build.outputs.artifact_name }}
           path: build/incoming
-      - name: Validate PE imports, run USD Stage probe, C++ roundtrip, Python suite, benchmark and real CPU render
+      - name: Gate 5 - Windows DLL ABI, PE imports, USD Stage, C++ roundtrip, Python suite, benchmark and real CPU render
         shell: bash
         run: pixi run -e cross-test python -m scripts.cross_windows qualify --archive build/incoming/cross-windows.tar --sha256 "$ARCHIVE_SHA256" --key "$NATIVE_KEY"
-      - name: Package prebuilt launchers and runtime; test actual Inno install and uninstall
+      - name: Gate 6 - package prebuilt launchers and runtime; actual Inno install and uninstall
         run: pixi run -e cross-test python -m scripts.package --sdk-runtime build/sdk/runtime --launchers build/cross-windows/launchers --installer-smoke
       - name: Bind successful target execution and installer proof to exact cross artifact
         run: pixi run -e cross-test python -m scripts.cross_windows record-installer

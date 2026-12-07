@@ -8,6 +8,6 @@ int main() {
     if (ovdb_boundary({42}) != "42") return 1;
     try { ovdb_boundary({}); return 2; }
     catch (const std::runtime_error&) {}
-    if (!FindResourceW(nullptr, MAKEINTRESOURCEW(101), RT_RCDATA)) return 3;
+    if (!FindResourceW(nullptr, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10))) return 3;
     return std::filesystem::path(L"probe").empty() ? 4 : 0;
 }

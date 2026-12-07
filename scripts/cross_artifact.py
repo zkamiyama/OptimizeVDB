@@ -11,7 +11,8 @@ MARKER = "cross-manifest.json"
 TARGET = "windows-x64"
 STATUS = "compiled-awaiting-windows"
 LAUNCHERS = ("OptimizeVDB.exe", "OptimizeVDB-cli.exe")
-PROBES = ("usd-stage-probe.exe", "optimizevdb-roundtrip.exe")
+PROBES = ("usd-stage-probe.exe", "optimizevdb-roundtrip.exe", "ovdb-toolchain-probe.exe")
+TOOLCHAIN_DLL = "ovdb-toolchain-dll.dll"
 WORKERS = ("optimizevdb-worker.exe", "optimizevdb-render-worker.exe")
 HEX = re.compile(r"[0-9a-f]{64}")
 
@@ -63,7 +64,7 @@ def verify(root, source, key=None):
         require(record["key"] == key, "Cross artifact key mismatch")
     require(record["identity"].get("source") == source, "Cross artifact source inputs differ")
     require(record.get("files") == inventory(root), "Cross artifact inventory mismatch")
-    for folder, names in (("sdk", WORKERS), ("tests", PROBES), ("launchers", LAUNCHERS)):
+    for folder, names in (("sdk", WORKERS), ("tests", (*PROBES, TOOLCHAIN_DLL)), ("launchers", LAUNCHERS)):
         for name in names:
             require((root / folder / name).is_file(), f"Cross artifact lacks {name}")
     return record
@@ -104,6 +105,7 @@ def verify_qualification(root, proof):
     require(proof.get("status") == "qualified" and proof.get("manifest_sha256") == digest(root / MARKER),
             "Cache is not bound to the Windows-qualified artifact")
     require(real_proof(proof.get("render", {})), "Cache has no real CPU render proof")
+    require(proof["render"].get("toolchain_probe") == "passed", "Cache has no Windows DLL ABI proof")
     require(proof.get("installer", {}).get("installer_provider") == "inno" and
             proof["installer"].get("staged_smoke") == proof["installer"].get("installer_smoke") == "passed",
             "Cache has no installed Inno smoke proof")

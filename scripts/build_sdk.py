@@ -241,6 +241,14 @@ def prepare_toolchain(root):
     # dependency graph. Do not force the MSVC runtime in the probe:
     # legacy ports must inherit the correct release configuration too.
     probe_dir = root / "toolchain-probe-build"
+    stamp=root/"toolchain-build.json"
+    identity=sdk_identity()["fingerprint"]
+    binaries=[probe_dir/name for name in ("ovdb-toolchain-probe.exe","ovdb-toolchain-dll.dll")]
+    def record():
+        return {"fingerprint":identity,"binaries":{p.name:sdk_layout.digest(p) for p in binaries}}
+    if stamp.is_file() and all(p.is_file() for p in binaries) and json.loads(stamp.read_text(encoding="utf-8"))==record():
+        return
+    stamp.unlink(missing_ok=True)
     if probe_dir.exists():
         shutil.rmtree(probe_dir)
     probe_args = [arg for arg in cmake_args(root)
@@ -254,6 +262,7 @@ def prepare_toolchain(root):
         imports=read_imports(probe_dir/name)
         if any(x.lower() in {"msvcrtd.dll","ucrtbased.dll","vcruntime140d.dll","msvcp140d.dll"} for x in imports):
             raise RuntimeError(f"Debug CRT in cross probe: {name}")
+    stamp.write_text(json.dumps(record(),indent=2)+"\n",encoding="utf-8")
 
 
 def prepare_dependencies(root, jobs):

@@ -112,7 +112,8 @@ def setup_sysroot():
     fingerprint=sysroot_fingerprint(SYSROOT)
     require(fingerprint==TOOLCHAIN_PIN["sysroot_sha256"], "Pinned Microsoft sysroot bytes differ; review and explicitly update the pin")
     values={"OVDB_XWIN_ROOT":str(SYSROOT), "OVDB_XWIN_FINGERPRINT":fingerprint,
-            "WindowsSdkDir":str(windows)+"/", "WindowsSDKVersion":versions["windows_sdk"]}
+            "WindowsSdkDir":str(windows)+"/", "WindowsSDKVersion":versions["windows_sdk"],
+            "OVDB_LLVM_BIN":str(llvm_bin())}
     print(json.dumps({"xwin":XWIN_SHA256,"versions":versions,"sysroot_sha256":fingerprint}),flush=True)
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as stream:
@@ -138,6 +139,8 @@ def llvm_bin():
 
 def check_llvm_tool(name):
     directory=llvm_bin()
+    require(Path(os.environ.get("OVDB_LLVM_BIN","")).resolve()==directory,
+            "OVDB_LLVM_BIN does not match the active Pixi environment")
     path=directory/name
     # Clang's driver mode is selected by argv[0]. Some Linux packages
     # omit the clang-cl alias even though the driver supports MSVC.
@@ -224,6 +227,8 @@ def produce(jobs):
             artifact.verify_qualification(PAYLOAD,json.loads(QUALIFIED.read_text(encoding="utf-8")))
         print("Reusing exact cross-compiled payload; Windows proof remains mandatory",flush=True)
         return
+    # Preserve direct CLI build support; reuse already-passed SDK stages.
+    sdk.prepare_toolchain(SDK)
     if not (SDK/"sdk-build.json").is_file():
         sdk.prepare(SDK,jobs)
     sdk.checked_sdk(SDK)
@@ -236,7 +241,9 @@ def produce(jobs):
         shutil.rmtree(PAYLOAD)
     shutil.copytree(SDK/"runtime",PAYLOAD/"sdk")
     for folder,paths in (("tests",[SDK/"probe-build"/artifact.PROBES[0],
-                                   SDK/"core-build"/artifact.PROBES[1]]),
+                                   SDK/"core-build"/artifact.PROBES[1],
+                                   SDK/"toolchain-probe-build"/artifact.PROBES[2],
+                                   SDK/"toolchain-probe-build"/artifact.TOOLCHAIN_DLL]),
                          ("launchers",[launcher/name for name in artifact.LAUNCHERS])):
         for path in paths:
             sdk_layout.copy_file(path,PAYLOAD/folder/path.name)
@@ -278,7 +285,7 @@ def qualify(archive_path, expected_digest, expected_key):
     for name in artifact.WORKERS:
         resolve_dependencies(runtime/name,runtime,runtime,system)
     for name in artifact.PROBES:
-        resolve_dependencies(PAYLOAD/"tests"/name,runtime,runtime,system)
+        resolve_dependencies(PAYLOAD/"tests"/name,PAYLOAD/"tests",runtime,system)
     for name in artifact.LAUNCHERS:
         launchers=PAYLOAD/"launchers"
         resolve_dependencies(launchers/name,launchers,launchers,system)
@@ -300,7 +307,7 @@ def qualify(archive_path, expected_digest, expected_key):
     result=json.loads(proof.read_text(encoding="utf-8"))
     require(artifact.real_proof(result),"Actual Windows render proof missing")
     sdk_layout.verify(runtime)
-    result.update(sdk_runtime_sha256=digest(runtime/"sdk-runtime.json"),cross_key=record["key"],
+    result.update(toolchain_probe="passed",sdk_runtime_sha256=digest(runtime/"sdk-runtime.json"),cross_key=record["key"],
                   cross_archive_sha256=expected_digest,
                   launcher_sha256={name:digest(PAYLOAD/"launchers"/name) for name in artifact.LAUNCHERS})
     proof.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
