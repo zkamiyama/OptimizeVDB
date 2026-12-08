@@ -164,6 +164,91 @@ def payload_inventory(app):
     return result
 
 
+def inno_installation(candidate):
+    """Resolve a real, complete compiler installation, not a PATH shim.
+
+    The current windows.iss uses the standard x86 Setup/SetupLdr engines,
+    even for an x64 application. Compare Windows filenames case-insensitively,
+    but return the actual on-disk ISCC path for hashing and invocation.
+    """
+    candidate = Path(candidate).resolve()
+    require(candidate.is_file() and candidate.name.casefold() == "iscc.exe",
+            f"Not an Inno Setup compiler: {candidate}")
+    files = {}
+    for path in sorted(candidate.parent.iterdir()):
+        if path.is_file():
+            key = path.name.casefold()
+            require(key not in files, f"Ambiguous Inno Setup filename: {path}")
+            files[key] = path
+    required = {"iscc.exe", "iscmplr.dll", "ispp.dll", "setup.e32", "setupldr.e32", "default.isl"}
+    missing = sorted(name for name in required
+                     if name not in files or files[name].stat().st_size == 0)
+    require(not missing, f"Incomplete Inno Setup installation at {candidate.parent}: {', '.join(missing)}")
+    return files["iscc.exe"]
+
+
+def find_inno_compiler():
+    candidates = []
+    path = shutil.which("ISCC.exe")
+    if path:
+        candidates.append(Path(path))
+    # Chocolatey can put an ISCC shim on PATH. Both x86 and x64 editions
+    # can be installed in either of these roots; support per-user installs.
+    roots = [Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
+             Path(os.environ.get("ProgramFiles", r"C:\Program Files"))]
+    if os.environ.get("ProgramW6432"):
+        roots.append(Path(os.environ["ProgramW6432"]))
+    if os.environ.get("LOCALAPPDATA"):
+        roots.append(Path(os.environ["LOCALAPPDATA"]) / "Programs")
+    for root in roots:
+        for version in (6, 7):
+            candidates.append(root / f"Inno Setup {version}" / "ISCC.exe")
+    failures = []
+    for candidate in dict.fromkeys(candidates):
+        if not candidate.is_file():
+            continue
+        try:
+            return inno_installation(candidate)
+        except RuntimeError as exc:
+            failures.append(str(exc))
+    raise RuntimeError("Install a complete Inno Setup 6 or 7 distribution. "
+                       + ("; ".join(failures) if failures else
+                          "No ISCC.exe found on PATH or in standard install directories."))
+
+
+def inno_inventory(inno):
+    compiler = inno_installation(inno)
+    root = compiler.parent
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        # The machine-specific uninstaller is not an input to ISCC.
+        if re.fullmatch(r"unins[0-9]+\.(?:exe|dat|msg)", path.name, re.I):
+            continue
+        if (path.suffix.casefold() in {".exe", ".dll", ".e32", ".e64", ".isl", ".bin",
+                                      ".iss", ".issig", ".ispublickey", ".bmp", ".ico"}
+                or license_file(path.relative_to(root))):
+            key = relative.casefold()
+            require(key not in files, f"Ambiguous Inno Setup provenance path: {relative}")
+            require(path.resolve().is_relative_to(root.resolve()),
+                    f"Inno Setup input escapes installation: {path}")
+            files[key] = digest(path)
+    return {"name": "Inno Setup (installer engine)", "files": files}
+
+
+def collect_inno_notices(inno, dest):
+    root = inno_installation(inno).parent
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink() and license_file(path.relative_to(root)):
+            require(path.resolve().is_relative_to(root.resolve()),
+                    f"Inno Setup notice escapes installation: {path}")
+            target = dest / path.relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+
+
 def snapshot(app, runner, root=ROOT, inno=None):
     require(runner in RUNNERS, "Unknown release platform")
     notices = app / "notices"
@@ -197,17 +282,8 @@ def snapshot(app, runner, root=ROOT, inno=None):
             "name": "Microsoft VC14 runtime", "package": runtime["package"],
             "files": {name: {k: d[k] for k in ("sha256", "version")}
                       for name, d in runtime["files"].items()}}
-        require(inno is not None and Path(inno).is_file(), "Missing exact Inno Setup compiler")
-        inno = Path(inno)
-        # Include the installer engine/stubs and language/resource files, not
-        # merely an unpinned ISCC version on the hosted runner.
-        tools = {p.relative_to(inno.parent).as_posix(): digest(p)
-                 for p in sorted(inno.parent.rglob("*")) if p.is_file()
-                 and (p.suffix.casefold() in {".exe", ".dll", ".e32", ".e64", ".isl", ".bin"}
-                      or license_file(p))}
-        require(inno.name in tools and any(p.casefold().endswith((".e32", ".e64")) for p in tools),
-                "Incomplete Inno Setup provenance")
-        components["tool:inno"] = {"name": "Inno Setup (installer engine)", "files": tools}
+        require(inno is not None, "Missing exact Inno Setup compiler")
+        components["tool:inno"] = inno_inventory(inno)
 
     files = payload_inventory(app)
     licenses = {name: value["sha256"] for name, value in files.items()
@@ -361,6 +437,9 @@ def prepare(app, runner, prefixes, inno=None, release=False, root=ROOT):
         shutil.copy2(root / name, notices / name)
     for label, prefix in prefixes:
         collect_conda_notices(prefix, notices / "conda-licenses", label)
+    if runner == "windows-2022":
+        require(inno is not None, "Missing exact Inno Setup compiler")
+        collect_inno_notices(inno, notices / "inno-licenses")
     record = snapshot(app, runner, root, inno)
     write(root / "dist/release-inventory.json", record)
     # Development review artifacts contain metadata and license texts only,

@@ -111,14 +111,10 @@ def mac_package(app, *, release_version=VERSION):
     return output
 
 def inno_compiler():
-    iscc=shutil.which("ISCC.exe")
-    if not iscc:
-        candidates=[Path(os.environ.get("ProgramFiles(x86)",r"C:\Program Files (x86)"))/"Inno Setup 6/ISCC.exe",
-                    Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"Inno Setup 7/ISCC.exe"]
-        iscc=next((str(x) for x in candidates if x.is_file()),None)
-    if not iscc:
-        raise RuntimeError("Install Inno Setup 6 or 7 (ISCC.exe)")
-    return Path(iscc).resolve()
+    from scripts.release_compliance import find_inno_compiler
+    compiler = find_inno_compiler()
+    print(f"Using Inno Setup compiler: {compiler}", flush=True)
+    return compiler
 
 
 def windows_package(app, *, release_version=VERSION, portable=True, iscc=None):

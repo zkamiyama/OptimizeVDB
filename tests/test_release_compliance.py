@@ -189,3 +189,54 @@ def test_draft_is_not_approval(tmp_path, monkeypatch):
     draft = c.draft(paths, root)
     assert not draft["review_url"] and not draft["sources"]
     assert all(d["distribution"] is None for p in draft["platforms"].values() for d in p["decisions"].values())
+
+
+def inno_fixture(directory):
+    directory.mkdir(parents=True)
+    for name in ("IsCc.ExE", "ISCmplr.dll", "ISPP.dll", "Setup.e32",
+                 "SetupLdr.e32", "Default.isl", "LICENSE.TXT", "Setup.e32.issig"):
+        (directory / name).write_bytes(name.encode())
+    return directory / "IsCc.ExE"
+
+
+def test_inno_compiler_skips_path_shim_and_hashes_real_installation(tmp_path, monkeypatch):
+    shim = tmp_path / "chocolatey/bin/ISCC.exe"
+    shim.parent.mkdir(parents=True)
+    shim.write_bytes(b"shim")
+    monkeypatch.setattr(c.shutil, "which", lambda _: str(shim))
+    for key in ("ProgramW6432", "LOCALAPPDATA"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "Program Files (x86)"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "Program Files"))
+    real = inno_fixture(tmp_path / "Program Files (x86)/Inno Setup 6")
+    # Include the actual pathname as an existing candidate on case-sensitive
+    # CI as well; on Windows the conventional ISCC.exe spelling already works.
+    if not (real.parent / "ISCC.exe").is_file():
+        real.rename(real.parent / "ISCC.exe")
+        real = real.parent / "ISCC.exe"
+    assert c.find_inno_compiler() == real
+    with pytest.raises(RuntimeError, match="Incomplete Inno Setup installation"):
+        c.inno_inventory(shim)
+    report = c.inno_inventory(real)
+    assert report["files"]["iscc.exe"] == c.digest(real)
+    assert report["files"]["setup.e32"] == c.digest(real.parent / "Setup.e32")
+    assert report["files"]["setupldr.e32"] == c.digest(real.parent / "SetupLdr.e32")
+    assert "setup.e32.issig" in report["files"]
+    (real.parent / "unins000.exe").write_bytes(b"machine-specific")
+    assert c.inno_inventory(real) == report
+    c.collect_inno_notices(real, tmp_path / "notices")
+    assert (tmp_path / "notices/LICENSE.TXT").read_bytes() == b"LICENSE.TXT"
+    (real.parent / "SetupLdr.e32").unlink()
+    with pytest.raises(RuntimeError, match="setupldr.e32"):
+        c.find_inno_compiler()
+
+
+def test_inno_inventory_handles_mixed_case_and_detects_changed_engine(tmp_path):
+    compiler = inno_fixture(tmp_path / "compiler")
+    first = c.inno_inventory(compiler)
+    assert first["files"]["iscc.exe"] == c.digest(compiler)
+    (compiler.parent / "Setup.e32").write_bytes(b"new engine")
+    assert c.inno_inventory(compiler) != first
+    (compiler.parent / "Setup.e32").write_bytes(b"")
+    with pytest.raises(RuntimeError, match="setup.e32"):
+        c.inno_inventory(compiler)
