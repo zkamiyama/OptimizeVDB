@@ -71,7 +71,7 @@ def build(backends, jobs, extra, sdk_root=None):
     from hydra_patches import PATCHES, apply
     external=checkout/"src/cmake/external_libs.cmake"
     run("git", "restore", "--source", PIN, "--", "CMakeLists.txt", "src/app/CMakeLists.txt",
-        "src/cmake/external_libs.cmake", *PATCHES, cwd=checkout)
+        *PATCHES, cwd=checkout)
     apply(checkout)
     if sdk_root is not None:
         from hydra_patches import replace_once
@@ -100,10 +100,12 @@ def build(backends, jobs, extra, sdk_root=None):
     linux_pixi_usd = sdk_root is None and sys.platform.startswith("linux")
     if linux_pixi_usd:
         cmake_prefix.append("-DOPTIMIZEVDB_USD_GNU_STL_ABI=ON")
+    cross_build = False
     if sdk_root is not None:
         sys.path.insert(0, str(ROOT))
         from scripts.build_sdk import cmake_args, cross_host
-        if (os.name != "nt" and not cross_host()) or backends != {"CPU"}:
+        cross_build = cross_host()
+        if (os.name != "nt" and not cross_build) or backends != {"CPU"}:
             raise RuntimeError("The source SDK is a Windows CPU target")
         prefix=sdk_root/"install"
         cmake_prefix=cmake_args(sdk_root)+["-DOPTIMIZEVDB_SDK_NO_PYTHON=ON"]
@@ -141,8 +143,11 @@ def build(backends, jobs, extra, sdk_root=None):
             "--parallel", str(jobs))
         run(build_dir/"ovdb-abi-probe"/"optimizevdb-usd-abi-probe")
     # Host links only public USD/OpenVDB; hdCycles is a dynamically loaded plugin.
-    run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","hdCycles","--parallel",str(jobs))
-    run("cmake","--build",build_dir,"--parallel",str(jobs))
+    # Like the source USD build, collect independent cross-build errors in
+    # one run, but fail closed and never install a failed build.
+    ninja_args = ("--", "-k", "0") if cross_build else ()
+    run("cmake","--build",build_dir,"--target","optimizevdb-render-worker","hdCycles","--parallel",str(jobs), *ninja_args)
+    run("cmake","--build",build_dir,"--parallel",str(jobs), *ninja_args)
     run("cmake","--install",build_dir)
     if os.name == "nt" and sdk_root is None:
         # Cycles installs the compiler's redist DLLs independently of Pixi.

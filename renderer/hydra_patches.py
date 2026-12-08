@@ -9,6 +9,23 @@ def replace_once(source, old, new):
         raise RuntimeError("Pinned upstream changed: " + old[:160])
     return source.replace(old, new, 1)
 
+def guard_crt_bundling(source):
+    # The Linux producer cannot discover a local Visual Studio installation.
+    # OptimizeVDB already collects the pinned release CRT independently.
+    # Leave native Windows packaging and every other install rule intact.
+    old = '''  # Bundle crt libraries
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+  set(CMAKE_INSTALL_UCRT_LIBRARIES TRUE)
+  set(CMAKE_INSTALL_OPENMP_LIBRARIES FALSE)
+  include(InstallRequiredSystemLibraries)
+  install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION ${PLATFORM_LIB_INSTALL_DIR} COMPONENT Libraries)'''
+    new = ("  # Cross builds use OptimizeVDB's separately managed release CRT.\n"
+           "  if(NOT CMAKE_CROSSCOMPILING)\n"
+           + "\n".join("  " + line for line in old.splitlines())
+           + "\n  endif()")
+    return replace_once(source, old, new)
+
+
 def enable_nanovdb(source):
     source = replace_once(source,
         '  message(STATUS "NanoVDB is not part of the USD package, disabling WITH_CYCLES_NANOVDB")\n  set(WITH_CYCLES_NANOVDB OFF)',
@@ -171,6 +188,7 @@ def render_pass_source(source):
       session->reset(session->params, buffer_params);''')
 
 PATCHES = {
+    "src/cmake/external_libs.cmake": guard_crt_bundling,
     "src/cmake/Modules/FindUSDPixar.cmake": enable_nanovdb,
     "src/hydra/render_delegate.cpp": delegate,
     "src/hydra/render_buffer.h": buffer_header,
