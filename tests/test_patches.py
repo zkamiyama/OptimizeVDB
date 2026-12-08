@@ -1,0 +1,97 @@
+"""Test the common Git patch path without network or proprietary SDK inputs."""
+import json
+import subprocess
+
+import pytest
+
+from scripts import patches
+
+
+def git(repo, *args):
+    return patches.git(repo, *args, capture=True)
+
+
+def repository(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    git(tmp_path, "init", "-q")
+    patches.configure_lf(tmp_path)
+    git(tmp_path, "config", "user.name", "Patch test")
+    git(tmp_path, "config", "user.email", "patch-test@example.invalid")
+    git(tmp_path, "config", "commit.gpgsign", "false")
+    return tmp_path
+
+
+def commit(repo):
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fixture")
+    return git(repo, "rev-parse", "HEAD").decode().strip()
+
+
+def test_manifest_is_complete_and_baseline_consistent():
+    patches.load_manifest()
+    inputs = set(patches.input_files("openusd", "cycles", "cycles_sdk", "ports"))
+    assert {p for p in inputs if p.suffix == ".patch"} == set(patches.PATCH_ROOT.rglob("*.patch"))
+    assert patches.MANIFEST in inputs
+    assert patches.registry_baseline() == json.loads(
+        (patches.ROOT / "sdk/sources.json").read_text())["vcpkg"]["sha"]
+
+
+def test_git_patch_applies_and_refuses_drift(tmp_path):
+    repo = repository(tmp_path / "upstream")
+    file = repo / "file.txt"
+    file.write_text("first\nold\nlast\n", encoding="utf-8")
+    base = commit(repo)
+    file.write_text("first\nnew\nlast\n", encoding="utf-8")
+    (repo / "added.txt").write_text("added\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    patch = tmp_path / "fixture.patch"
+    patch.write_bytes(git(repo, "diff", "--cached", "--full-index", "--binary"))
+    expected = git(repo, "write-tree")
+    for _ in range(2):
+        git(repo, "checkout", "--detach", "--force", base)
+        patches.apply_patch(repo, patch)
+        assert git(repo, "write-tree") == expected
+        with pytest.raises(subprocess.CalledProcessError):
+            patches.apply_patch(repo, patch)
+        assert git(repo, "write-tree") == expected
+    git(repo, "checkout", "--detach", "--force", base)
+    file.write_text("first\nchanged upstream\nlast\n", encoding="utf-8")
+    commit(repo)
+    before = git(repo, "write-tree")
+    with pytest.raises(subprocess.CalledProcessError):
+        patches.apply_patch(repo, patch)
+    assert git(repo, "write-tree") == before
+    assert not (repo / "added.txt").exists()
+
+
+def test_overlay_rejects_stale_port_tree_and_keeps_registry_clean(tmp_path, monkeypatch):
+    registry = repository(tmp_path / "registry")
+    port = registry / "ports/example"
+    port.mkdir(parents=True)
+    (port / "vcpkg.json").write_text('{"name":"example","version":"1"}\n', encoding="utf-8")
+    file = port / "portfile.cmake"
+    file.write_text("before\nold\nafter\n", encoding="utf-8")
+    baseline = commit(registry)
+    tree = git(registry, "rev-parse", "HEAD:ports/example").decode().strip()
+    file.write_text("before\nnew\nafter\n", encoding="utf-8")
+    git(registry, "add", "-A")
+    patch_dir = tmp_path / "patches"
+    patch_dir.mkdir()
+    patch = patch_dir / "example.patch"
+    patch.write_bytes(git(registry, "diff", "--cached", "--relative=ports/example", "--full-index", "--", "ports/example"))
+    git(registry, "checkout", "--detach", "--force", baseline)
+    monkeypatch.setattr(patches, "PATCH_ROOT", patch_dir)
+    monkeypatch.setattr(patches, "load_manifest",
+                        lambda: {"ports": {"example": {"tree": tree, "patches": ["example.patch"]}}})
+    monkeypatch.setattr(patches, "registry_baseline", lambda: baseline)
+    overlay = patches.prepare_ports(tmp_path / "work", registry)
+    assert (overlay / "example/portfile.cmake").read_text() == "before\nnew\nafter\n"
+    assert not (overlay / "example/.git").exists()
+    assert not git(registry, "status", "--porcelain")
+    assert file.read_text() == "before\nold\nafter\n"
+    file.write_text("before\nupstream version 2\nafter\n", encoding="utf-8")
+    newer = commit(registry)
+    monkeypatch.setattr(patches, "registry_baseline", lambda: newer)
+    with pytest.raises(RuntimeError, match="changed at the selected baseline"):
+        patches.prepare_ports(tmp_path / "work", registry)
+    assert (overlay / "example/portfile.cmake").read_text() == "before\nnew\nafter\n"

@@ -1,0 +1,260 @@
+diff --git a/src/hydra/render_delegate.cpp b/src/hydra/render_delegate.cpp
+index 1eb7dd85340bc22469fac55a26c5a2c8bfe1df76..cf88328dd9ac5c45983f6527a1e39b7b38fa6ac6 100644
+--- a/src/hydra/render_delegate.cpp
++++ b/src/hydra/render_delegate.cpp
+@@ -22,6 +22,8 @@
+ #include "session/session.h"
+ 
+ #include <pxr/base/tf/getenv.h>
++#include <pxr/base/vt/array.h>
++#include <algorithm>
+ #include <pxr/imaging/hgi/tokens.h>
+ 
+ HDCYCLES_NAMESPACE_OPEN_SCOPE
+@@ -67,6 +69,11 @@
+ {
+   SessionParams params;
+   params.threads = 0;
++  if (const std::string count = TfGetenv("OPTIMIZEVDB_RENDER_THREADS"); !count.empty()) {
++    params.threads = std::stoi(count);
++  }
++  params.headless = true;
++  params.use_auto_tile = false;
+   params.background = false;
+   params.use_resolution_divider = false;
+ 
+@@ -98,7 +105,7 @@
+   for (const DeviceInfo &info :
+        Device::available_devices(DEVICE_MASK(Device::type_from_string(deviceType.c_str()))))
+   {
+-    if (info.meets_driver_requirement) {
++    if (info.meets_driver_requirement && info.has_nanovdb) {
+       devices.push_back(info);
+     }
+   }
+@@ -321,7 +328,8 @@
+ 
+ VtDictionary HdCyclesDelegate::GetRenderStats() const
+ {
+-  const Stats &stats = _renderParam->session->stats;
++  const auto *session = _renderParam->session;
++  const Stats &stats = session->stats;
+   const Progress &progress = _renderParam->session->progress;
+ 
+   double totalTime;
+@@ -337,6 +345,13 @@
+   }
+ 
+   return {{"rendererName", VtValue("Cycles")},
++          {"optimizevdb:output_generation", VtValue(_renderParam->ovdbOutput.load())},
++          {"optimizevdb:converged_generation", VtValue(_renderParam->ovdbConverged.load())},
++          {"optimizevdb:field_loads", VtValue(_renderParam->ovdbFieldLoads.load())},
++          {"optimizevdb:reset_count", VtValue(_renderParam->ovdbResets.load())},
++          {"optimizevdb:error", VtValue(session->progress.get_error() ?
++              session->progress.get_error_message() :
++              (session->device->have_error() ? session->device->error_message() : std::string()))},
+           {"rendererVersion", VtValue(GfVec3i(0, 0, 0))},
+           {"percentDone", VtValue(floor_to_int(fractionDone * 100))},
+           {"fractionDone", VtValue(fractionDone)},
+@@ -415,6 +430,10 @@
+     _renderParam->SetStageUpAxis(
+       VtValue::Cast<TfToken>(value).GetWithDefault(_renderParam->GetStageUpAxis()));
+   }
++  else if (key == TfToken("optimizevdb:generation")) {
++    _renderParam->ovdbGeneration = value.GetWithDefault<int>(0);
++    ++_settingsVersion;
++  }
+   else if (key == HdCyclesRenderSettingsTokens->timeLimit) {
+     session->set_time_limit(
+         VtValue::Cast<double>(value).GetWithDefault(session->params.time_limit));
+@@ -455,8 +474,29 @@
+   if (key == HdCyclesRenderSettingsTokens->stageUpAxis) {
+     return VtValue(_renderParam->GetStageUpAxis());
+   }
++  if (key == TfToken("optimizevdb:compiled_backends")) {
++    VtArray<std::string> result;
++    for (const auto type : Device::available_types()) {
++      result.push_back(Device::string_from_type(type));
++    }
++    return VtValue(result);
++  }
++  if (key == TfToken("optimizevdb:available_backends")) {
++    VtArray<std::string> result;
++    for (const auto &info : Device::available_devices()) {
++      if (info.meets_driver_requirement && info.has_nanovdb) {
++        const auto name = Device::string_from_type(info.type);
++        if (std::find(result.begin(), result.end(), name) == result.end()) {
++          result.push_back(name);
++        }
++      }
++    }
++    return VtValue(result);
++  }
+   if (key == HdCyclesRenderSettingsTokens->device) {
+-    return VtValue(TfToken(Device::string_from_type(session->params.device.type)));
++    const auto &device = session->params.device;
++    return VtValue(TfToken(Device::string_from_type(
++        device.multi_devices.empty() ? device.type : device.multi_devices.front().type)));
+   }
+   if (key == HdCyclesRenderSettingsTokens->threads) {
+     return VtValue(session->params.threads);
+diff --git a/src/hydra/render_buffer.h b/src/hydra/render_buffer.h
+index 3efb57cd4d16b20aff5eb1a0f3dc5b7e97928064..0203af03e39a36a296d128a37f74763bb8b56ecf 100644
+--- a/src/hydra/render_buffer.h
++++ b/src/hydra/render_buffer.h
+@@ -8,6 +8,7 @@
+ #include "hydra/config.h"
+ 
+ #include <pxr/imaging/hd/renderBuffer.h>
++#include <mutex>
+ 
+ HDCYCLES_NAMESPACE_OPEN_SCOPE
+ 
+@@ -79,6 +80,7 @@
+   PXR_NS::HdFormat _format = PXR_NS::HdFormatInvalid;
+   size_t _dataSize = 0;
+ 
++  std::mutex _mapMutex;
+   std::vector<uint8_t> _data;
+   PXR_NS::VtValue _resource;
+   mutable std::atomic_bool _resourceUsed = false;
+diff --git a/src/hydra/render_buffer.cpp b/src/hydra/render_buffer.cpp
+index afabf57f8bbbe538e7725de0ae8e4afce0f150f4..302e093b7cadb394a3b48da1c6d80790233a7551 100644
+--- a/src/hydra/render_buffer.cpp
++++ b/src/hydra/render_buffer.cpp
+@@ -29,6 +29,7 @@
+                                     HdFormat format,
+                                     bool /*multiSampled*/)
+ {
++  const std::lock_guard<std::mutex> lock(_mapMutex);
+   if (dimensions[2] != 1) {
+     TF_RUNTIME_ERROR("HdCyclesRenderBuffer::Allocate called with dimensions that are not 2D.");
+     return false;
+@@ -56,6 +57,7 @@
+ 
+ void HdCyclesRenderBuffer::_Deallocate()
+ {
++  const std::lock_guard<std::mutex> lock(_mapMutex);
+   _width = 0u;
+   _height = 0u;
+   _format = HdFormatInvalid;
+@@ -69,8 +71,10 @@
+ 
+ void *HdCyclesRenderBuffer::Map()
+ {
++  _mapMutex.lock();
+   // Mapping is not implemented when a resource is set
+-  if (!_resource.IsEmpty()) {
++  if (!_resource.IsEmpty() || _dataSize == 0) {
++    _mapMutex.unlock();
+     return nullptr;
+   }
+ 
+@@ -86,6 +90,7 @@
+ void HdCyclesRenderBuffer::Unmap()
+ {
+   --_mapped;
++  _mapMutex.unlock();
+ }
+ 
+ bool HdCyclesRenderBuffer::IsMapped() const
+diff --git a/src/hydra/output_driver.cpp b/src/hydra/output_driver.cpp
+index f0b40d35f4edb06f9734c02bd0303f8b51204510..8002ba67afb33e07c0c268d66efb0cd7af92b017 100644
+--- a/src/hydra/output_driver.cpp
++++ b/src/hydra/output_driver.cpp
+@@ -16,7 +16,7 @@
+ 
+ void HdCyclesOutputDriver::write_render_tile(const Tile &tile)
+ {
+-  update_render_tile(tile);
++  if (!update_render_tile(tile)) { return; }
+ 
+   // Update convergence state of all render buffers
+   for (const HdRenderPassAovBinding &aovBinding : _renderParam->GetAovBindings()) {
+@@ -24,6 +24,9 @@
+       renderBuffer->SetConverged(true);
+     }
+   }
++  if (tile.view.compare(0, 5, "ovdb:") == 0) {
++    _renderParam->ovdbConverged.store(std::stoi(tile.view.substr(5)));
++  }
+ }
+ 
+ bool HdCyclesOutputDriver::update_render_tile(const Tile &tile)
+@@ -48,8 +51,12 @@
+           (format >= HdFormatFloat32 && format <= HdFormatFloat32Vec4))
+       {
+         float *const data = static_cast<float *>(renderBuffer->Map());
+-        TF_VERIFY(tile.get_pass_pixels(aovBinding.aovName.GetString(), channels, data));
++        if (!data) {
++          return false;
++        }
++        const bool ok = tile.get_pass_pixels(aovBinding.aovName.GetString(), channels, data);
+         renderBuffer->Unmap();
++        if (!ok) { return false; }
+       }
+       else {
+         pixels.resize(channels * tile.size.x * tile.size.y);
+@@ -57,7 +64,9 @@
+           const bool isId = aovBinding.aovName == HdAovTokens->primId ||
+                             aovBinding.aovName == HdAovTokens->elementId ||
+                             aovBinding.aovName == HdAovTokens->instanceId;
+-          renderBuffer->Map();
++          if (!renderBuffer->Map()) {
++            return false;
++          }
+           renderBuffer->WritePixels(pixels.data(),
+                                     GfVec2i(tile.offset.x, tile.offset.y),
+                                     GfVec2i(tile.size.x, tile.size.y),
+@@ -75,6 +84,9 @@
+     }
+   }
+ 
++  if (tile.view.compare(0, 5, "ovdb:") == 0) {
++    _renderParam->ovdbOutput.store(std::stoi(tile.view.substr(5)));
++  }
+   return true;
+ }
+ 
+diff --git a/src/hydra/session.h b/src/hydra/session.h
+index c3590299f4888817b9671d2c70b8e94f6405118e..272fd77eb8a5c247e3972b35c2521cc6c719990f 100644
+--- a/src/hydra/session.h
++++ b/src/hydra/session.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include "hydra/config.h"
++#include <atomic>
+ #include "util/set.h"
+ #include "util/thread.h"
+ 
+@@ -76,6 +77,12 @@
+ 
+   CCL_NS::Session *session;
+   bool keep_nodes;
++  // Host update identity only. The renderer's own scene and accumulation are unchanged.
++  int ovdbGeneration = 0; // Hydra execution thread only.
++  std::atomic<int> ovdbOutput{0};
++  std::atomic<int> ovdbConverged{0};
++  std::atomic<int> ovdbFieldLoads{0};
++  std::atomic<int> ovdbResets{0};
+ 
+  private:
+   const bool _ownCyclesSession;
+diff --git a/src/hydra/render_pass.cpp b/src/hydra/render_pass.cpp
+index 7cdfc0b72f5d5ef926df6d67672184263ff25789..0edfc7343ac082aecf0bae8b2cf6d55ad27f23b6 100644
+--- a/src/hydra/render_pass.cpp
++++ b/src/hydra/render_pass.cpp
+@@ -153,6 +153,12 @@
+       buffer_params.width = buffer_params.window_width;
+       buffer_params.height = buffer_params.window_height;
+ 
++      // BufferParams travels with the actual path-traced tile, including delayed resets.
++      // Never identify an old tile using the host's newest request number.
++      if (_renderParam->ovdbGeneration > 0) {
++        buffer_params.view = ustring("ovdb:" + std::to_string(_renderParam->ovdbGeneration));
++      }
++      ++_renderParam->ovdbResets;
+       session->reset(session->params, buffer_params);
+     }
+ 

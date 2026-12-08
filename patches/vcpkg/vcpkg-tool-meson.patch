@@ -1,0 +1,45 @@
+diff --git a/vcpkg_configure_meson.cmake b/vcpkg_configure_meson.cmake
+index fa9199ac5eb53ab5b608e838aff5ff645f001af7..61885e294f2834925ce3e0c8b5e26ffd2c57c20b 100644
+--- a/vcpkg_configure_meson.cmake
++++ b/vcpkg_configure_meson.cmake
+@@ -40,6 +40,10 @@
+                     # Need compiler flags in prog vars for sanity check.
+                     z_vcpkg_meson_convert_compiler_flags_to_list(${prog}flags "${VCPKG_COMBINED_${prog}_FLAGS_${config_type}}")
+                 endif()
++                if(VCPKG_TARGET_IS_WINDOWS AND NOT CMAKE_HOST_WIN32 AND prog MATCHES "^(C|CXX)$"
++                   AND VCPKG_DETECTED_CMAKE_${prog}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
++                    list(APPEND ${prog}flags "-fuse-ld=lld")
++                endif()
+                 list(PREPEND ${prog}flags "${VCPKG_DETECTED_CMAKE_${prog}_COMPILER}")
+                 list(FILTER ${prog}flags EXCLUDE REGEX "(-|/)nologo") # Breaks compiler detection otherwise
+                 z_vcpkg_meson_convert_list_to_python_array(${prog}flags ${${prog}flags})
+@@ -56,6 +60,10 @@
+                      # Need compiler flags in prog vars for sanity check.
+                     z_vcpkg_meson_convert_compiler_flags_to_list(${prog}flags "${VCPKG_COMBINED_${prog}_FLAGS_${config_type}}")
+                 endif()
++                if(VCPKG_TARGET_IS_WINDOWS AND NOT CMAKE_HOST_WIN32 AND prog MATCHES "^(C|CXX)$"
++                   AND VCPKG_DETECTED_CMAKE_${prog}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
++                    list(APPEND ${prog}flags "-fuse-ld=lld")
++                endif()
+                 list(PREPEND ${prog}flags "${VCPKG_DETECTED_CMAKE_${prog}_COMPILER}")
+                 list(FILTER ${prog}flags EXCLUDE REGEX "(-|/)nologo") # Breaks compiler detection otherwise
+                 z_vcpkg_meson_convert_list_to_python_array(${prog}flags ${${prog}flags})
+@@ -323,7 +331,7 @@
+        OR VCPKG_TARGET_IS_OHOS
+        OR (VCPKG_TARGET_IS_APPLE AND NOT VCPKG_TARGET_IS_OSX)
+        OR VCPKG_TARGET_IS_UWP
+-       OR (VCPKG_TARGET_IS_MINGW AND NOT CMAKE_HOST_WIN32))
++       OR (VCPKG_TARGET_IS_WINDOWS AND NOT CMAKE_HOST_WIN32))
+         set(${is_cross} TRUE PARENT_SCOPE)
+     endif()
+ endfunction()
+@@ -463,6 +471,9 @@
+     endif()
+     set(MESON_CMAKE_BUILD_TYPE "${cmake_build_type_${buildtype}}")
+     z_vcpkg_meson_setup_variables(${buildtype})
++    if(IS_CROSS AND VCPKG_TARGET_IS_WINDOWS AND NOT CMAKE_HOST_WIN32)
++        string(APPEND MESON_ADDITIONAL_PROPERTIES "\nneeds_exe_wrapper = true")
++    endif()
+     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/meson.template.in" "${meson_input_file_${buildtype}}" @ONLY)
+     set("${arg_OUTPUT}" ${arg_OPTIONS} PARENT_SCOPE)
+ endfunction()

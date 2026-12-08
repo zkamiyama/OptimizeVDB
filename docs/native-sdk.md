@@ -36,3 +36,5 @@ On b00f8004, Windows CI rejected the checked-in upstream patch in git apply --ch
 The Windows package path now uses Inno Setup and the private hash-pinned standalone Python runtime. The experimental source SDK uses three parallel dependency compilation jobs and four worker/renderer compilation jobs on CI; it remains MSVC-built until the cross-toolchain proof is green. See build-pipeline.md for the independent, qualified native artifact workflow.
 
 The hosted native Windows SDK workflow has been replaced by the Linux-to-Windows cross workflow; see [Windows cross-build and target qualification](windows-cross-build.md). Local native build_sdk remains for diagnosis, but is not a hosted Windows compilation job. The source SDK RC approval remains unresolved.
+
+Patch maintenance is now centralized in [patches/manifest.toml](../patches/manifest.toml). The former OpenUSD-specific apply helper and separate Cycles/port patch engines are replaced by [scripts/patches.py](../scripts/patches.py); the CRLF check and actual build gates remain. See [patch maintenance](../patches/README.md).

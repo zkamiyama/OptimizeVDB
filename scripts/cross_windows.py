@@ -48,8 +48,8 @@ def source_inputs():
     # Hash tracked native/build inputs, not application Python or installer
     # configuration. Normalize Git checkout line endings across the hosts.
     paths = subprocess.check_output(["git", "ls-files", "-z", "--",
-        "CMakeLists.txt", "pixi.toml", "sdk", "native", "renderer",
-        "scripts/build_sdk.py", "scripts/sdk_layout.py", "scripts/cross_windows.py",
+        "CMakeLists.txt", "pixi.toml", "sdk", "patches", "native", "renderer",
+        "scripts/build_sdk.py", "scripts/patches.py", "scripts/sdk_layout.py", "scripts/cross_windows.py",
         "scripts/cross_artifact.py", "scripts/sdk_header_overlay.py", "packaging/launcher",
         "packaging/windows-utf8.manifest", "optimizevdb/sdk_runtime.py"], cwd=ROOT)
     names = [p for p in paths.decode("utf-8").split("\0") if p and not p.endswith("pixi.lock")]

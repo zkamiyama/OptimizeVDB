@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -11,12 +10,11 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 from optimizevdb.sdk_runtime import library_dirs, plugin_dirs
 from optimizevdb.worker_process import windows_worker_environment
-from scripts import sdk_layout
+from scripts import patches, sdk_layout
 from scripts.package_environment import clean_runtime_env
 from scripts.windows_dependencies import resolve_dependencies
 from scripts.vc_runtime import is_vc_runtime
@@ -91,10 +89,8 @@ def checkout(root, name):
             run("git", "init", path)
             run("git", "config", "core.longpaths", "true", cwd=path)
             run("git", "remote", "add", "origin", pin["url"], cwd=path)
-    if name == "openusd":
-        # Do not inherit Git for Windows' autocrlf or a previous cache's EOL settings.
-        run("git", "config", "--local", "core.autocrlf", "false", cwd=path)
-        run("git", "config", "--local", "core.eol", "lf", cwd=path)
+    # Patch checkouts must not inherit Git for Windows' CRLF defaults.
+    patches.configure_lf(path)
     present = subprocess.run(["git", "cat-file", "-e", pin["sha"]+"^{commit}"],
                              cwd=path, capture_output=True).returncode == 0
     if not present:
@@ -104,17 +100,6 @@ def checkout(root, name):
     if actual != pin["sha"]:
         raise RuntimeError(f"Source pin mismatch for {name}")
     return path
-
-
-def apply_openusd_backport(usd, patch):
-    # Git apply treats CR bytes in a patch's context as literal content. The
-    # checked-in upstream patch is LF; normalize a legacy CRLF checkout too.
-    data = patch.read_bytes().replace(b"\r\n", b"\n")
-    with tempfile.TemporaryDirectory(prefix="ovdb-usd-patch-") as temp:
-        normalized = Path(temp) / patch.name
-        normalized.write_bytes(data)
-        run("git", "apply", "--check", "--index", "--verbose", normalized, cwd=usd)
-        run("git", "apply", "--index", "--verbose", normalized, cwd=usd)
 
 
 def compiler_identity():
@@ -133,6 +118,7 @@ def compiler_identity():
 
 def sdk_identity():
     inputs = [p for p in sorted(SPEC.rglob("*")) if p.is_file()]
+    inputs += patches.input_files("openusd", "ports")
     inputs += [ROOT / "scripts/build_sdk.py", ROOT / "scripts/sdk_layout.py",
                ROOT / "scripts/sdk_header_overlay.py", ROOT / "scripts/cross_windows.py",
                ROOT / "optimizevdb/sdk_runtime.py", ROOT / "pixi.toml"]
@@ -233,11 +219,13 @@ def probe(root, identity, jobs):
 def bootstrap_vcpkg(root):
     vcpkg = checkout(root, "vcpkg")
     vcpkg_exe = vcpkg / ("vcpkg" if cross_host() else "vcpkg.exe")
-    if not vcpkg_exe.is_file():
+    stamp = vcpkg / ".ovdb-bootstrap-pin"
+    if not vcpkg_exe.is_file() or not stamp.is_file() or stamp.read_text().strip() != PINS["vcpkg"]["sha"]:
         if cross_host():
             run("bash", "bootstrap-vcpkg.sh", "-disableMetrics", cwd=vcpkg)
         else:
             run("cmd.exe", "/d", "/c", "bootstrap-vcpkg.bat", "-disableMetrics", cwd=vcpkg)
+        stamp.write_text(PINS["vcpkg"]["sha"] + "\n", encoding="utf-8")
     return vcpkg_exe
 
 
@@ -273,56 +261,8 @@ def prepare_toolchain(root):
     stamp.write_text(json.dumps(record(),indent=2)+"\n",encoding="utf-8")
 
 
-# These tree objects are the exact versions selected by the pinned baseline.
-# Extract and patch only these ports; never modify the downloaded registry or
-# relax its version pin. Overlay content is part of the SDK input identity.
-CROSS_PORT_TREES = {
-    "opengl": "c3ae71738f88449ebcd781cef60d9a253fa091d4",
-    "vcpkg-tool-meson": "78475c1c9137887a9451f8bb9d953c35a18df2e7",
-    "libpng": "129ad6200060f2e0cce22d36b954d7dff9dc4f8a",
-    "blosc": "decfcf3c48609befc884d195937456a1c9676248",
-    "openexr": "12b661c259e9af7babc5e9c5ad1fde58c18d3f03",
-    "libjpeg-turbo": "c6ed1937a4a4ca36b7b1d98e5da68c63d4fa8dfa",
-    "hwloc": "d04b47d9100fc1fb01c6c0e09cab47cdf398645d",
-    "tbb": "290e22cf60b29f52a48f868b8091866df09e5bbe",
-    "openimageio": "8213376ec356a67c7f21fa11827900025e9f7c55",
-}
-
-
-def replace_once(text, old, new):
-    if text.count(old) != 1:
-        raise RuntimeError("Pinned cross-port patch context changed: " + old[:120])
-    return text.replace(old, new, 1)
-
-
 def prepare_cross_ports(root, registry):
-    overlay = root / "cross-ports"
-    if overlay.exists():
-        shutil.rmtree(overlay)
-    overlay.mkdir()
-    for name, tree in CROSS_PORT_TREES.items():
-        dest = overlay / name
-        dest.mkdir()
-        # Read the historical tree itself, not a possibly modified checkout.
-        raw = subprocess.check_output(["git", "archive", "--format=tar", tree], cwd=registry)
-        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as stream:
-            stream.extractall(dest, filter="data")
-        if not (dest / "vcpkg.json").is_file():
-            raise RuntimeError(f"Invalid pinned port tree: {name}")
-        patch = SPEC / "patches" / f"cross-{name}.json"
-        spec = json.loads(patch.read_text(encoding="utf-8"))
-        if spec["tree"] != tree:
-            raise RuntimeError(f"Cross overlay tree mismatch: {name}")
-        for name_in_port, source in spec.get("files", {}).items():
-            if (dest / name_in_port).exists():
-                raise RuntimeError(f"Overlay file would replace upstream: {name_in_port}")
-            shutil.copyfile(SPEC / "patches" / source, dest / name_in_port)
-        for edit in spec["edits"]:
-            file = dest / edit["file"]
-            text = file.read_text(encoding="utf-8")
-            file.write_text(replace_once(text, edit["old"], edit["new"]), encoding="utf-8")
-        print(f"Cross overlay {name}: {tree}", flush=True)
-    return overlay
+    return patches.prepare_ports(root, registry)
 
 
 PORT_FAILURE = re.compile(r"error: building ([a-z0-9-]+):([a-z0-9-]+) failed with: ([A-Z_]+)")
@@ -458,9 +398,7 @@ def prepare(root, jobs):
         # vcpkg dependencies or compiling OpenVDB. The index tracks the added
         # header so the forced checkout also resets it on the next rebuild.
         usd = checkout(root, "openusd")
-        patch = SPEC / "patches/openusd-26.05-tbb-version.patch"
-        apply_openusd_backport(usd, patch)
-        apply_openusd_backport(usd, SPEC / "patches/openusd-26.05-msvc-compatible.patch")
+        patches.apply_stack(usd, "openusd")
         run("cmake", f"-DOVDB_OPENUSD_SOURCE={usd}",
             "-P", SPEC / "toolchain-probe/check-openusd-msvc-profile.cmake")
         if cross_host():
@@ -534,9 +472,10 @@ def checked_sdk(root):
 
 
 def renderer_identity(root):
+    inputs = [p for p in sorted((ROOT / "renderer").iterdir()) if p.is_file()]
+    inputs += patches.input_files("cycles", "cycles_sdk")
     record = {"sdk": checked_sdk(root)["fingerprint"], "backend": "CPU",
-              "inputs": {p.relative_to(ROOT).as_posix(): sdk_layout.digest(p)
-                         for p in sorted((ROOT / "renderer").iterdir()) if p.is_file()}}
+              "inputs": {p.relative_to(ROOT).as_posix(): sdk_layout.digest(p) for p in inputs}}
     record["fingerprint"] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
     return record
 

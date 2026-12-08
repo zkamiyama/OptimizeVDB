@@ -4,6 +4,8 @@ on:
     branches: [dev/bootstrap]
     paths:
       - 'sdk/**'
+      - 'patches/**'
+      - 'scripts/patches.py'
       - 'scripts/build_sdk.py'
       - 'scripts/cross_windows.py'
       - 'scripts/sdk_header_overlay.py'

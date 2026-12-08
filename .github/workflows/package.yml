@@ -2,7 +2,7 @@ name: Development installer smoke
 on:
   push:
     branches: ['**']
-    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'sdk/**', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'sdk/**', 'patches/**', 'scripts/patches.py', '.github/workflows/patches.yml', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -17,12 +17,16 @@ concurrency:
   group: package-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  patches:
+    uses: ./.github/workflows/patches.yml
   # Exactly one Windows CPU path, shared by ordinary development and RC gates.
   windows-cross:
+    needs: patches
     uses: ./.github/workflows/native-sdk.yml
     with:
       rc_tag: ${{ inputs.rc_tag }}
   package:
+    needs: patches
     strategy:
       fail-fast: false
       matrix:

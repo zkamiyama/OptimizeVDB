@@ -11,6 +11,8 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PIN = (HERE / "cycles-pin.txt").read_text().strip()
+sys.path.insert(0, str(ROOT))
+from scripts import patches
 
 def run(*args, cwd=ROOT):
     subprocess.run([str(a) for a in args], check=True, cwd=cwd)
@@ -34,60 +36,25 @@ def architecture_args(prefix: Path, system: str, machine: str) -> list[str]:
     return args
 
 
-def configure_upstream(source: str) -> str:
-    """Install CPU baseline and explicit-linkage guards for the pinned Cycles root."""
-    marker = "add_subdirectory(src)"
-    if source.count(marker) != 1:
-        raise RuntimeError("Pinned Cycles CMake layout changed; review compatibility patch")
-    # Conda-forge provides tbb.lib; oneTBB's MSVC header implicitly requests
-    # tbb12.lib. Cycles already explicitly links the discovered TBB library.
-    # This must cover all Cycles translation units, not only the adapter.
-    return source.replace(marker, """include("${CMAKE_CURRENT_SOURCE_DIR}/optimizevdb-cpu-baseline.cmake")
-ovdb_apply_cpu_baseline()
-
-if(MSVC)
-  add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)
-endif()
-
-# The Linux conda-forge OpenUSD SDK is compiled with GCC. Its public
-# TfHashMap/TfHashSet headers otherwise select a different base class
-# under Clang, even when the C++ standard library is still libstdc++.
-if(OPTIMIZEVDB_USD_GNU_STL_ABI AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CMAKE_CXX_COMPILER_ID MATCHES "^Clang$")
-  add_compile_definitions(ARCH_HAS_GNU_STL_EXTENSIONS=1)
-endif()
-
-""" + marker, 1)
-
-
 def build(backends, jobs, extra, sdk_root=None):
     checkout = ROOT / "build" / "cycles-src"
     checkout.parent.mkdir(exist_ok=True)
     if not checkout.exists():
         run("git", "init", checkout)
         run("git", "remote", "add", "origin", "https://github.com/blender/cycles.git", cwd=checkout)
+    patches.configure_lf(checkout)
     run("git", "fetch", "--depth", "1", "origin", PIN, cwd=checkout)
     run("git", "checkout", "--detach", "--force", PIN, cwd=checkout)
-    from hydra_patches import PATCHES, apply
-    external=checkout/"src/cmake/external_libs.cmake"
-    run("git", "restore", "--source", PIN, "--", "CMakeLists.txt", "src/app/CMakeLists.txt",
-        *PATCHES, cwd=checkout)
-    apply(checkout)
+    patches.apply_stack(checkout, "cycles")
     if sdk_root is not None:
-        from hydra_patches import replace_once
-        external.write_text(replace_once(external.read_text(encoding="utf-8"),
-            "  set(WITH_PYTHON ON)", "  set(WITH_PYTHON OFF)"), encoding="utf-8")
+        patches.apply_stack(checkout, "cycles_sdk")
     shutil.copy2(ROOT / "sdk/toolchains/cpu-baseline.cmake",
                  checkout / "optimizevdb-cpu-baseline.cmake")
-    root_cmake = checkout / "CMakeLists.txt"
-    root_cmake.write_text(configure_upstream(root_cmake.read_text(encoding="utf-8")), encoding="utf-8")
     run("git", "submodule", "update", "--init", "--recursive", "--depth", "1", cwd=checkout)
     app = checkout / "src/app"
     shutil.copy2(HERE / "worker.cpp", app / "optimizevdb_render_worker.cpp")
     shutil.copy2(ROOT/"packaging/windows-utf8.manifest", app/"optimizevdb-windows.manifest")
     shutil.copy2(HERE/"usd_abi_probe.cpp", app/"optimizevdb_usd_abi_probe.cpp")
-    with (app / "CMakeLists.txt").open("a", encoding="utf-8") as f:
-        f.write((HERE / "CMakeLists.append.txt").read_text(encoding="utf-8"))
     tag = "-".join(sorted(backends))
     build_dir = ROOT / "build" / (f"cycles-sdk-{tag}" if sdk_root else f"cycles-{tag}")
     dest = ROOT / "build" / (f"renderer-sdk-{tag}" if sdk_root else f"renderer-{tag}")

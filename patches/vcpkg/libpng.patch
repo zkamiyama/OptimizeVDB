@@ -1,0 +1,21 @@
+diff --git a/portfile.cmake b/portfile.cmake
+index d993266df0e9586408b4c79ad0b913ad898f4ec6..d8a82b2e802182a45c9d258d6db3915837511b3b 100644
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -38,6 +38,16 @@
+         genout-compiler-target.patch
+ )
+ 
++# The upstream generated script substitutes compiler flags as raw CMake
++# tokens, preserving embedded quotes in /winsysroot. Parse as a host command
++# line instead, so clang receives the real path rather than literal quotes.
++if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)
++    vcpkg_replace_string("${SOURCE_PATH}/scripts/cmake/genout.cmake.in"
++        [=[set(CMAKE_C_FLAGS @CMAKE_C_FLAGS@)]=]
++        [=[set(CMAKE_C_FLAGS [==[@CMAKE_C_FLAGS@]==])
++separate_arguments(CMAKE_C_FLAGS NATIVE_COMMAND "${CMAKE_C_FLAGS}")]=])
++endif()
++
+ string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "dynamic" PNG_SHARED)
+ string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" PNG_STATIC)
+ 

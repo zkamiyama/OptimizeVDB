@@ -14,6 +14,7 @@ import tarfile
 import re
 
 from scripts.native_stage import stage_native
+from scripts import patches
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ROOT / "build/qualified-native"
@@ -45,6 +46,7 @@ def source_inputs():
     paths = [ROOT / "CMakeLists.txt", ROOT / "packaging/windows-utf8.manifest",
              ROOT / "sdk/toolchains/cpu-baseline.cmake"]
     paths += sorted((ROOT / "native").rglob("*"))
+    paths += patches.input_files("cycles", "cycles_sdk")
     paths += [p for p in sorted((ROOT / "renderer").iterdir()) if p.is_file() and p.name!="pixi.lock"]
     paths += [ROOT / p for p in ("scripts/build_native.py", "scripts/build_config.py",
               "scripts/native_stage.py", "scripts/native_bundle.py",

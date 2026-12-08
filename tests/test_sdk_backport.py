@@ -1,11 +1,11 @@
 import subprocess
 
-from scripts import build_sdk
+from scripts import build_sdk, patches
 
 
 def test_openusd_tbb_backport_precedes_compile():
     # Guard the specific upstream backport, including the installed header.
-    patch = build_sdk.SPEC / "patches/openusd-26.05-tbb-version.patch"
+    patch = patches.PATCH_ROOT / "openusd/0001-tbb-version.patch"
     text = patch.read_text(encoding="utf-8")
     assert "+        workTBB/tbb_version.h" in text
     assert '+#include "pxr/base/work/workTBB/tbb_version.h"' in text
@@ -60,29 +60,10 @@ def test_openusd_checkout_and_backport_are_repeatable_with_crlf(monkeypatch, tmp
         assert (usd / "example.txt").read_bytes() == original
         assert not (usd / "added.h").exists()
         assert not git("status", "--porcelain", cwd=usd)
-        build_sdk.apply_openusd_backport(usd, patch)
+        patches.apply_patch(usd, patch)
         assert (usd / "example.txt").read_bytes() == changed
         assert (usd / "added.h").read_bytes() == b"header\n"
         assert set(git("diff", "--cached", "--name-only", cwd=usd).splitlines()) == {b"example.txt", b"added.h"}
-
-
-def test_cross_port_patch_rejects_changed_context():
-    import pytest
-    assert build_sdk.replace_once("a old b", "old", "new") == "a new b"
-    for text in ("no match", "old old"):
-        with pytest.raises(RuntimeError, match="patch context changed"):
-            build_sdk.replace_once(text, "old", "new")
-
-
-def test_cross_port_overlay_specs_pin_versions():
-    import json
-    for name, tree in build_sdk.CROSS_PORT_TREES.items():
-        path = build_sdk.SPEC / "patches" / f"cross-{name}.json"
-        record = json.loads(path.read_text(encoding="utf-8"))
-        assert record["tree"] == tree
-        assert record["edits"]
-        for edit in record["edits"]:
-            assert edit["old"] != edit["new"]
 
 
 def test_dependency_diagnostics():
@@ -98,7 +79,6 @@ def test_dependency_diagnostics():
 
 def test_openimageio_cross_runtime_discovery_guard(tmp_path):
     """Exercise the actual overlay guard with CMake on both cross and native paths."""
-    import json
     import shutil
     import subprocess
     import pytest
@@ -106,8 +86,9 @@ def test_openimageio_cross_runtime_discovery_guard(tmp_path):
     cmake = shutil.which("cmake")
     if not cmake:
         pytest.skip("CMake unavailable")
-    spec = json.loads((build_sdk.SPEC / "patches/cross-openimageio.json").read_text(encoding="utf-8"))
-    text = spec["edits"][0]["new"]
+    patch = (patches.PATCH_ROOT / "vcpkg/openimageio.patch").read_text(encoding="utf-8")
+    text = "\n".join(line[1:] for line in patch.splitlines()
+                     if line.startswith("+") and not line.startswith("+++"))
     # Extract the literal source edit applied by the vcpkg port.
     import re
     match = re.search(r"\[=\[(.*?)\]=\]\s*\[=\[(.*?)\]=\]", text, flags=re.S)
@@ -130,7 +111,7 @@ def test_openimageio_cross_runtime_discovery_guard(tmp_path):
 
 
 def test_openusd_msvc_compatibility_policy():
-    patch = (build_sdk.SPEC / "patches/openusd-26.05-msvc-compatible.patch").read_text(encoding="utf-8")
+    patch = (patches.PATCH_ROOT / "openusd/0002-msvc-compatible.patch").read_text(encoding="utf-8")
     assert "+#if defined(ARCH_OS_WINDOWS) && defined(_MSC_VER)" in patch
     assert "+if (MSVC)" in patch and "include(msvcdefaults)" in patch
     assert "defined(__clang__)" in patch

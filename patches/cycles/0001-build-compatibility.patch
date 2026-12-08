@@ -1,0 +1,80 @@
+diff --git a/src/cmake/external_libs.cmake b/src/cmake/external_libs.cmake
+index 5b5ae35724f558343a5104a9df38ed3323a81ab4..a6e52d1d2c9ee91f9e0d8282e792068a5e9d323e 100644
+--- a/src/cmake/external_libs.cmake
++++ b/src/cmake/external_libs.cmake
+@@ -1023,12 +1023,15 @@
+   set(PLATFORM_ENV_BUILD "PATH=${PLATFORM_ENV_BUILD_DIRS}")
+   unset(_library_paths)
+ 
+-  # Bundle crt libraries
+-  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+-  set(CMAKE_INSTALL_UCRT_LIBRARIES TRUE)
+-  set(CMAKE_INSTALL_OPENMP_LIBRARIES FALSE)
+-  include(InstallRequiredSystemLibraries)
+-  install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION ${PLATFORM_LIB_INSTALL_DIR} COMPONENT Libraries)
++  # Cross builds use OptimizeVDB's separately managed release CRT.
++  if(NOT CMAKE_CROSSCOMPILING)
++    # Bundle crt libraries
++    set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
++    set(CMAKE_INSTALL_UCRT_LIBRARIES TRUE)
++    set(CMAKE_INSTALL_OPENMP_LIBRARIES FALSE)
++    include(InstallRequiredSystemLibraries)
++    install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION ${PLATFORM_LIB_INSTALL_DIR} COMPONENT Libraries)
++  endif()
+ elseif(APPLE)
+   if(HOUDINI_FOUND)
+     set(PLATFORM_LIB_INSTALL_DIR "houdini/lib")
+diff --git a/src/cmake/Modules/FindUSDPixar.cmake b/src/cmake/Modules/FindUSDPixar.cmake
+index 9460752ce12075190b937adf3221ce5b405d612b..242b3a3f06a56c01426e29417afa87402fae0315 100644
+--- a/src/cmake/Modules/FindUSDPixar.cmake
++++ b/src/cmake/Modules/FindUSDPixar.cmake
+@@ -123,9 +123,22 @@
+ 
+   message(STATUS "OSL is not part of the USD package, disabling WITH_CYCLES_OSL")
+   set(WITH_CYCLES_OSL OFF)
+-  message(STATUS "NanoVDB is not part of the USD package, disabling WITH_CYCLES_NANOVDB")
+-  set(WITH_CYCLES_NANOVDB OFF)
++  # NanoVDB is supplied by the same dependency SDK as OpenVDB, not by USD.
+ 
++  # The source-built SDK has no Python dependency. Legacy USD uses its own ABI.
++  set(USD_OVERRIDE_PYTHON ON)
++  if(OPTIMIZEVDB_SDK_NO_PYTHON)
++    # Use vcpkg's imported TBB target: Windows oneTBB uses tbb12.lib, not tbb.lib.
++    find_package(TBB CONFIG REQUIRED COMPONENTS tbb)
++    set(TBB_LIBRARIES TBB::tbb)
++    get_target_property(TBB_INCLUDE_DIRS TBB::tbb INTERFACE_INCLUDE_DIRECTORIES)
++    set(USD_OVERRIDE_TBB ON)
++  else()
++    find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
++    set(PYTHON_VERSION_NO_DOTS "${Python3_VERSION_MAJOR}${Python3_VERSION_MINOR}")
++    set(PYTHON_INCLUDE_DIRS ${Python3_INCLUDE_DIRS})
++    set(PYTHON_LIBRARIES Python3::Python)
++  endif()
+   unset(_pxr_library_dir)
+ else()
+   message(STATUS "Did not find USD at ${PXR_ROOT}")
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7c0d9fd552d801c2874c00357b9cf0b121b3f215..c703f15ca828c7487eacdac4baff03ea819d0ed8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -263,5 +263,20 @@
+ ###########################################################################
+ # Sources.
+ 
++include("${CMAKE_CURRENT_SOURCE_DIR}/optimizevdb-cpu-baseline.cmake")
++ovdb_apply_cpu_baseline()
++
++if(MSVC)
++  add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)
++endif()
++
++# The Linux conda-forge OpenUSD SDK is compiled with GCC. Its public
++# TfHashMap/TfHashSet headers otherwise select a different base class
++# under Clang, even when the C++ standard library is still libstdc++.
++if(OPTIMIZEVDB_USD_GNU_STL_ABI AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
++   AND CMAKE_CXX_COMPILER_ID MATCHES "^Clang$")
++  add_compile_definitions(ARCH_HAS_GNU_STL_EXTENSIONS=1)
++endif()
++
+ add_subdirectory(src)
+ add_subdirectory(third_party)

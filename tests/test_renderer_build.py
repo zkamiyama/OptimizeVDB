@@ -1,6 +1,7 @@
 from pathlib import Path
 import pytest
-from renderer.build import architecture_args, configure_upstream
+from renderer.build import architecture_args
+from scripts.patches import PATCH_ROOT
 
 
 def test_conda_sse2neon_layout(tmp_path):
@@ -24,51 +25,32 @@ def test_x64_and_non_macos(tmp_path):
     assert architecture_args(tmp_path, "win32", "AMD64") == []
 
 
-def test_msvc_explicit_tbb_linkage():
-    source = "include(dependency_targets)\nadd_subdirectory(src)\nadd_subdirectory(third_party)\n"
-    result = configure_upstream(source)
-    assert "if(MSVC)\n  add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)\nendif()" in result
-    assert result.index("__TBB_NO_IMPLICIT_LINKAGE") < result.index("add_subdirectory(src)")
-    assert result.count("add_subdirectory(src)") == 1
+def added_lines(name):
+    text = (PATCH_ROOT / "cycles" / name).read_text(encoding="utf-8")
+    return "\n".join(line[1:] for line in text.splitlines()
+                     if line.startswith("+") and not line.startswith("+++"))
 
 
-def test_upstream_patch_rejects_changed_layout():
-    with pytest.raises(RuntimeError, match="layout changed"):
-        configure_upstream("add_subdirectory(other)")
+def test_build_patch_preserves_cpu_tbb_and_usd_abi():
+    added = added_lines("0001-build-compatibility.patch")
+    assert "ovdb_apply_cpu_baseline()" in added
+    assert "if(MSVC)\n  add_compile_definitions(__TBB_NO_IMPLICIT_LINKAGE=1)\nendif()" in added
+    assert 'OPTIMIZEVDB_USD_GNU_STL_ABI AND CMAKE_SYSTEM_NAME STREQUAL "Linux"' in added
+    assert 'CMAKE_CXX_COMPILER_ID MATCHES "^Clang$"' in added
+    assert "ARCH_HAS_GNU_STL_EXTENSIONS=1" in added
+    source = (PATCH_ROOT / "cycles/0001-build-compatibility.patch").read_text(encoding="utf-8")
+    assert source.index("+ovdb_apply_cpu_baseline()") < source.index(" add_subdirectory(src)")
 
 
-def test_nanovdb_patch_preserves_precision():
-    from renderer.hydra_patches import enable_nanovdb
-    before='  message(STATUS "NanoVDB is not part of the USD package, disabling WITH_CYCLES_NANOVDB")\n  set(WITH_CYCLES_NANOVDB OFF)\n  unset(_pxr_library_dir)'
-    after=enable_nanovdb(before)
-    assert "set(WITH_CYCLES_NANOVDB OFF)" not in after
-    assert "USD_OVERRIDE_PYTHON ON" in after
-    assert "precision" not in after
-    with pytest.raises(RuntimeError,match="Pinned upstream changed"):
-        enable_nanovdb("changed upstream")
-
-
-def test_sdk_patch_uses_imported_tbb_and_keeps_python_optional():
-    from renderer.hydra_patches import enable_nanovdb
-    before='  message(STATUS "NanoVDB is not part of the USD package, disabling WITH_CYCLES_NANOVDB")\\n  set(WITH_CYCLES_NANOVDB OFF)\\n  unset(_pxr_library_dir)'
-    before=before.replace("\\n", "\n")
-    after=enable_nanovdb(before)
-    assert "if(OPTIMIZEVDB_SDK_NO_PYTHON)" in after
-    assert "set(TBB_LIBRARIES TBB::tbb)" in after
-    assert after.index("else()") < after.index("find_package(Python3 REQUIRED")
-
-
-def test_clang_consumer_uses_gcc_openusd_public_layout():
-    source = configure_upstream("add_subdirectory(src)\n")
-    assert 'OPTIMIZEVDB_USD_GNU_STL_ABI AND CMAKE_SYSTEM_NAME STREQUAL "Linux"' in source
-    assert 'CMAKE_CXX_COMPILER_ID MATCHES "^Clang$"' in source
-    assert source.index("ARCH_HAS_GNU_STL_EXTENSIONS=1") < source.index("add_subdirectory(src)")
-
-
-def test_cpu_baseline_applies_before_cycles_targets():
-    source = configure_upstream("add_subdirectory(src)\nadd_subdirectory(third_party)\n")
-    assert source.index("ovdb_apply_cpu_baseline()") < source.index("add_subdirectory(src)")
-
+def test_nanovdb_and_sdk_patch_preserve_features():
+    added = added_lines("0001-build-compatibility.patch")
+    assert "set(WITH_CYCLES_NANOVDB OFF)" not in added
+    assert "set(USD_OVERRIDE_PYTHON ON)" in added
+    assert "if(OPTIMIZEVDB_SDK_NO_PYTHON)" in added
+    assert "set(TBB_LIBRARIES TBB::tbb)" in added
+    assert added.index("else()", added.index("if(OPTIMIZEVDB_SDK_NO_PYTHON)")) < added.index("find_package(Python3 REQUIRED")
+    assert "precision" not in added
+    assert "set(WITH_PYTHON OFF)" in added_lines("0005-sdk-no-python.patch")
 
 
 CRT_BUNDLE_BLOCK = '''  # Bundle crt libraries
@@ -79,12 +61,11 @@ CRT_BUNDLE_BLOCK = '''  # Bundle crt libraries
   install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION ${PLATFORM_LIB_INSTALL_DIR} COMPONENT Libraries)'''
 
 
-def test_cycles_crt_guard_rejects_changed_upstream():
-    from renderer.hydra_patches import guard_crt_bundling
-
-    for changed in ("missing block", CRT_BUNDLE_BLOCK + "\n" + CRT_BUNDLE_BLOCK):
-        with pytest.raises(RuntimeError, match="Pinned upstream changed"):
-            guard_crt_bundling(changed)
+def patched_crt_block():
+    added = added_lines("0001-build-compatibility.patch")
+    start = added.index("  # Cross builds use OptimizeVDB")
+    end = added.index("\n  endif()", start) + len("\n  endif()")
+    return added[start:end]
 
 
 @pytest.mark.parametrize("cross,patched,success", [
@@ -96,7 +77,6 @@ def test_cycles_crt_guard_configure_and_install(tmp_path, cross, patched, succes
     """Execute the guarded pinned CMake block with a synthetic CRT module."""
     import shutil
     import subprocess
-    from renderer.hydra_patches import guard_crt_bundling
 
     cmake = shutil.which("cmake")
     if not cmake:
@@ -109,7 +89,7 @@ def test_cycles_crt_guard_configure_and_install(tmp_path, cross, patched, succes
         encoding="utf-8")
     (tmp_path / "fixture-runtime.dll").write_text("mock CRT", encoding="utf-8")
     (tmp_path / "ordinary.txt").write_text("ordinary install", encoding="utf-8")
-    block = guard_crt_bundling(CRT_BUNDLE_BLOCK) if patched else CRT_BUNDLE_BLOCK
+    block = patched_crt_block() if patched else CRT_BUNDLE_BLOCK
     (tmp_path / "CMakeLists.txt").write_text(
         'cmake_minimum_required(VERSION 3.20)\n'
         'project(CrtGuard NONE)\n'

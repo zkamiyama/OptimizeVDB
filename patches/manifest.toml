@@ -1,0 +1,54 @@
+# Ordered Git patch stacks. Source revisions are pinned in sdk/sources.json
+# and renderer/cycles-pin.txt. Port trees must match the selected baseline.
+[openusd]
+patches = [
+  "openusd/0001-tbb-version.patch",
+  "openusd/0002-msvc-compatible.patch",
+]
+
+[cycles]
+patches = [
+  "cycles/0001-build-compatibility.patch",
+  "cycles/0002-progressive-hydra.patch",
+  "cycles/0003-windows-vdb-paths.patch",
+  "cycles/0004-render-host.patch",
+]
+
+[cycles_sdk]
+patches = ["cycles/0005-sdk-no-python.patch"]
+
+[ports.blosc]
+tree = "decfcf3c48609befc884d195937456a1c9676248"
+patches = ["vcpkg/blosc.patch"]
+
+[ports.hwloc]
+tree = "d04b47d9100fc1fb01c6c0e09cab47cdf398645d"
+patches = ["vcpkg/hwloc.patch"]
+
+[ports.libjpeg-turbo]
+tree = "c6ed1937a4a4ca36b7b1d98e5da68c63d4fa8dfa"
+patches = ["vcpkg/libjpeg-turbo.patch"]
+
+[ports.libpng]
+tree = "129ad6200060f2e0cce22d36b954d7dff9dc4f8a"
+patches = ["vcpkg/libpng.patch"]
+
+[ports.openexr]
+tree = "12b661c259e9af7babc5e9c5ad1fde58c18d3f03"
+patches = ["vcpkg/openexr.patch"]
+
+[ports.opengl]
+tree = "c3ae71738f88449ebcd781cef60d9a253fa091d4"
+patches = ["vcpkg/opengl.patch"]
+
+[ports.openimageio]
+tree = "8213376ec356a67c7f21fa11827900025e9f7c55"
+patches = ["vcpkg/openimageio.patch"]
+
+[ports.tbb]
+tree = "290e22cf60b29f52a48f868b8091866df09e5bbe"
+patches = ["vcpkg/tbb.patch"]
+
+[ports.vcpkg-tool-meson]
+tree = "78475c1c9137887a9451f8bb9d953c35a18df2e7"
+patches = ["vcpkg/vcpkg-tool-meson.patch"]

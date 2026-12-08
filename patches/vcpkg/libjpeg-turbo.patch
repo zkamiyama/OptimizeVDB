@@ -1,0 +1,18 @@
+diff --git a/portfile.cmake b/portfile.cmake
+index 644ad93c41c49751e66e655f62ef807cec841f62..2523db6245701d60f09e50f1bef37344137e695b 100644
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -16,6 +16,13 @@
+         add-options-for-docs-headers.patch
+ )
+ 
++if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)
++    foreach(resource IN ITEMS jpeg turbojpeg)
++        vcpkg_replace_string("${SOURCE_PATH}/win/${resource}.rc.in"
++            [=[#include "Winver.h"]=] [=[#include "winver.h"]=])
++    endforeach()
++endif()
++
+ if(VCPKG_TARGET_ARCHITECTURE STREQUAL "wasm32")
+     set(LIBJPEGTURBO_SIMD -DWITH_SIMD=OFF)
+ elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm" OR VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64" OR (VCPKG_CMAKE_SYSTEM_NAME AND NOT VCPKG_CMAKE_SYSTEM_NAME STREQUAL "WindowsStore"))
