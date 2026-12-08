@@ -2,7 +2,7 @@ name: Development installer smoke
 on:
   push:
     branches: ['**']
-    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'scripts/release_compliance.py', 'sdk/**', 'patches/**', 'scripts/patches.py', '.github/workflows/patches.yml', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'scripts/release_compliance.py', 'scripts/redistribution_audit.py', 'scripts/audit_provenance.py', 'sdk/**', 'patches/**', 'scripts/patches.py', '.github/workflows/patches.yml', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -129,6 +129,7 @@ jobs:
             dist/package-report.json
             dist/release-inventory.json
             dist/observed-notices.zip
+            dist/audit-provenance.json
             dist/OptimizeVDB/notices/*.json
             dist/OptimizeVDB/notices/*lock
             build/qualified-native/native-bundle.json
@@ -149,3 +150,58 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  redistribution-audit:
+    name: Redistribution evidence and source audit (no publication)
+    needs: [package, windows-cross]
+    if: github.ref == 'refs/heads/main' && inputs.rc_tag == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated audit YAML parser
+        run: python -m pip install --disable-pip-version-check PyYAML==6.0.3 pytest==8.4.2
+      - name: Verify review policy, renewal and source candidate logic
+        run: python -m pytest -q tests/test_redistribution_audit.py tests/test_release_compliance.py tests/test_rc_release.py
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-report-*
+          path: audit-incoming
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-cross-qualification-attempt-${{ github.run_attempt }}
+          path: audit-incoming/windows
+      - name: Fetch only the pinned vcpkg source registry (no SDK)
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from scripts import patches
+          from scripts.release_compliance import read
+          pins = read(Path("sdk/sources.json"))
+          patches.checkout_for_check(Path("audit-vcpkg"), pins["vcpkg"]["url"], pins["vcpkg"]["sha"])
+          PY
+      - name: Hash-check actual evidence, classify obligations and verify source candidates
+        env:
+          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+        shell: bash
+        run: |
+          python -m scripts.redistribution_audit \
+            --evidence audit-incoming/package-report-ubuntu-24.04 \
+            --evidence audit-incoming/package-report-macos-15 \
+            --evidence audit-incoming/windows \
+            --vcpkg-registry audit-vcpkg --fetch-sources --output redistribution-audit
+          cat redistribution-audit/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: redistribution-audit
+          path: redistribution-audit/
+          if-no-files-found: error
+          retention-days: 30

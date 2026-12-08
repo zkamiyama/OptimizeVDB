@@ -70,6 +70,7 @@ def inputs(root=ROOT):
         "scripts/build_sdk.py", "scripts/native_stage.py", "scripts/package.py",
         "scripts/python_runtime.py", "scripts/vc_runtime.py",
         "scripts/release_compliance.py", "scripts/rc_release.py",
+        "scripts/redistribution_audit.py", "scripts/audit_provenance.py",
         "scripts/cross_windows.py", "scripts/cross_artifact.py",
         "scripts/native_bundle.py", "renderer/build.py",
         "scripts/package_environment.py", "scripts/windows_dependencies.py",
@@ -105,14 +106,21 @@ def collect_conda_notices(prefix, dest, label):
         source = d.get("extracted_package_dir") or link.get("source")
         if not source:
             continue  # Record absent notices for review; do not invent them.
-        licenses = Path(source) / "info/licenses"
-        if not licenses.is_dir():
-            continue
-        for path in sorted(licenses.rglob("*")):
-            if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(licenses.resolve()):
-                target = dest / label / name / path.relative_to(licenses)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
+        info = Path(source) / "info"
+        licenses = info / "licenses"
+        # Conda supports both the legacy info/license.txt and info/licenses.
+        # A missing cache/notice is an audit gap, never a permissive grant.
+        if licenses.is_dir():
+            for path in sorted(licenses.rglob("*")):
+                if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(licenses.resolve()):
+                    target = dest / label / name / path.relative_to(licenses)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, target)
+        legacy = info / "license.txt"
+        if legacy.is_file() and not legacy.is_symlink():
+            target = dest / label / name / "legacy-info-license.txt"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(legacy, target)
 
 
 def vcpkg_components(path):
@@ -310,8 +318,28 @@ def load_policy(root=ROOT, raw=None):
     require(policy.get("schema") == 2, "Legacy redistribution approval is not accepted")
     url = urlparse(policy.get("review_url", ""))
     require(url.scheme == "https" and bool(url.netloc), "Missing HTTPS owner review record")
-    require(policy.get("inputs_sha256") == canonical_digest(inputs(root)),
-            "Redistribution inputs changed; review new dependency pins/patches")
+    current_inputs = inputs(root)
+    current_hash = canonical_digest(current_inputs)
+    baseline_hash = policy.get("inputs_sha256")
+    if "renewal" in policy:
+        baseline_inputs = policy["renewal"].get("input_files")
+        require(isinstance(baseline_inputs, dict)
+                and canonical_digest(baseline_inputs) == baseline_hash,
+                "Invalid approved renewal input baseline")
+        require(set(current_inputs) == set(baseline_inputs),
+                "Redistribution input set changed")
+        changed = {name for name in current_inputs if current_inputs[name] != baseline_inputs[name]}
+        # Only conda lock changes may be evaluated automatically. Recipe,
+        # source pin, patch, packager and policy-engine changes require review.
+        require(changed <= {"pixi.lock", "renderer/pixi.lock"},
+                "Redistribution recipes/patches changed; review required")
+        # This is an in-memory effective view of the approved policy, not
+        # another approval, and is reproducible on every runner.
+        policy["approved_inputs_sha256"] = baseline_hash
+        policy["inputs_sha256"] = current_hash
+    else:
+        require(baseline_hash == current_hash,
+                "Redistribution inputs changed; review new dependency pins/patches")
     platforms = policy.get("platforms", {})
     require(set(platforms) == set(RUNNERS), "Review must cover all three platforms")
     for runner, entry in platforms.items():
@@ -338,6 +366,84 @@ def load_policy(root=ROOT, raw=None):
     return policy
 
 
+# Deliberately small, notice-only SPDX set. No OR/AND expression, exception,
+# copyleft, patent/custom or proprietary inference from package names.
+NOTICE_ONLY = frozenset({"0BSD", "MIT", "BSD-2-Clause", "BSD-3-Clause",
+                         "BSL-1.0", "ISC", "Zlib", "Apache-2.0"})
+
+
+def component_notice_hashes(review, key):
+    if key.startswith("conda:"):
+        _, label, name = key.split(":")
+        prefix = f"notices/conda-licenses/{label}/{name}/"
+    elif key.startswith("vcpkg:"):
+        prefix = "notices/sdk-licenses/vcpkg/" + key.split(":", 1)[1] + "/"
+    else:
+        return {}
+    return {path: sha for path, sha in review["observed_license_files"].items()
+            if path.startswith(prefix)}
+
+
+def conda_update_allowed(before, after, decision, old_review, new_review, key):
+    """Reuse a reviewed grant only for the same conda component/license.
+
+    A reviewed rule opts in per component, not globally by SPDX string.
+    Preserve all actual observed notices, distribution shape and all other
+    provenance. Source-required, embedded/ambiguous and vendor decisions
+    are not eligible for this fast path.
+    """
+    if (not key.startswith("conda:") or decision.get("auto_update") is not True
+            or decision.get("distribution") != "bundled"
+            or decision.get("license") not in NOTICE_ONLY
+            or before.get("license") != after.get("license")
+            or after.get("license") != decision.get("license")
+            or decision.get("sources") or decision.get("relinking")):
+        return False
+    notices = component_notice_hashes(old_review, key)
+    if not notices or notices != component_notice_hashes(new_review, key):
+        return False
+    fields = {"version", "build", "sha256", "md5", "url"}
+    if {k: v for k, v in before.items() if k not in fields} != {
+            k: v for k, v in after.items() if k not in fields}:
+        return False
+    for item in (before, after):
+        if not HEX.fullmatch(item.get("sha256") or "") or not item.get("version") or not item.get("build"):
+            return False
+        url = urlparse(item.get("url") or "")
+        if (url.scheme != "https" or url.netloc != "conda.anaconda.org"
+                or url.query or url.fragment or not url.path.startswith("/conda-forge/")):
+            return False
+        stem = f"{item['name']}-{item['version']}-{item['build']}"
+        if Path(url.path).name not in {stem + ".conda", stem + ".tar.bz2"}:
+            return False
+    return (urlparse(before["url"]).path.rsplit("/", 1)[0]
+            == urlparse(after["url"]).path.rsplit("/", 1)[0])
+
+
+def validate_renewal(record, entry, policy):
+    review = record["review"]
+    previous = entry.get("baseline_review")
+    require("renewal" in policy and isinstance(previous, dict)
+            and canonical_digest(previous) == entry["inventory_sha256"]
+            and previous["inputs_sha256"] == policy["approved_inputs_sha256"],
+            f"Unreviewed component/notice/payload change: {review['runner']}")
+    # Any added/removed file or changed license text is an exception. Compare
+    # full review records after removing only the explicitly allowed fields.
+    mutable = {"inputs_sha256", "components"}
+    require({k: v for k, v in previous.items() if k not in mutable} ==
+            {k: v for k, v in review.items() if k not in mutable},
+            "Observed license text or payload layout changed")
+    require(set(previous["components"]) == set(review["components"]),
+            "Added or removed redistribution candidate")
+    for key, before in previous["components"].items():
+        after = review["components"][key]
+        if before == after:
+            continue
+        require(conda_update_allowed(before, after, entry["decisions"].get(key, {}),
+                                     previous, review, key),
+                f"Unreviewed dependency or source obligation change: {key}")
+
+
 def validate_inventory(record, runner, policy):
     review = record["review"]
     require(record.get("schema") == 2 and review["runner"] == runner
@@ -345,8 +451,8 @@ def validate_inventory(record, runner, policy):
             and record.get("inventory_sha256") == canonical_digest(review),
             "Malformed or mixed redistribution inventory")
     entry = policy["platforms"][runner]
-    require(entry["inventory_sha256"] == record["inventory_sha256"],
-            f"Unreviewed component/notice/payload change: {runner}")
+    if entry["inventory_sha256"] != record["inventory_sha256"]:
+        validate_renewal(record, entry, policy)
     decisions = entry["decisions"]
     require(set(decisions) == set(review["components"]), "Review does not cover all candidate components")
     cycle = f"source-cycles-{runner}.tar.gz"
@@ -442,6 +548,8 @@ def prepare(app, runner, prefixes, inno=None, release=False, root=ROOT):
         collect_inno_notices(inno, notices / "inno-licenses")
     record = snapshot(app, runner, root, inno)
     write(root / "dist/release-inventory.json", record)
+    from scripts.audit_provenance import collect
+    collect(app, runner, prefixes, record, root / "dist/audit-provenance.json")
     # Development review artifacts contain metadata and license texts only,
     # not executable payloads, import libraries or a development SDK.
     with zipfile.ZipFile(root / "dist/observed-notices.zip", "w",
@@ -576,9 +684,11 @@ def draft(inventories, root=ROOT):
             decisions[key] = {"distribution": None, "reason": "",
                               "license": value.get("license") or "",
                               "spdx": "", "notice": "", "sources": [], "relinking": ""}
-        platforms[runner] = {"inventory_sha256": record["inventory_sha256"], "decisions": decisions}
+        platforms[runner] = {"inventory_sha256": record["inventory_sha256"],
+                             "baseline_review": review, "decisions": decisions}
     require(set(platforms) == set(RUNNERS), "Supply one inventory for each target platform")
     return {"schema": 2, "review_url": "", "inputs_sha256": expected,
+            "renewal": {"input_files": inputs(root)},
             "platforms": platforms, "materials": {}, "sources": {}}
 
 

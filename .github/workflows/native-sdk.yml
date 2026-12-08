@@ -223,6 +223,7 @@ jobs:
             dist/package-report.json
             dist/release-inventory.json
             dist/observed-notices.zip
+            dist/audit-provenance.json
             dist/OptimizeVDB/notices/*.json
             pixi.lock
           if-no-files-found: warn

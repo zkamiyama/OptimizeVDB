@@ -2,6 +2,14 @@
 
 The official RC workflow is `.github/workflows/release-rc.yml`. It creates a GitHub **Pre-release**, never a stable or Latest release. It does not merge branches or move tags. A push to main automatically selects the next RC number and runs the release gates when the initial redistribution approval is present. All builds remain CPU-only. Windows C++ compilation remains Linux-only; the Windows runner executes and packages the exact cross-built artifacts.
 
+## Automated review evidence and renewal
+
+Development installer smoke on main now has a read-only redistribution-audit job. It validates the report and inventory hashes, every observed notice, the exact conda prefix metadata and rendered source recipes, wheel metadata and the pinned vcpkg registry/overlay. It produces audit.json, summary.md and an explicitly unapproved policy.draft.json. It attempts SHA-256/SHA-512 verification of source candidates from rendered conda recipes and exact PyPI wheel release metadata. Unresolved downloads, other origins, missing recipes, embedded components and source completeness remain explicit exceptions. A verified archive hash alone is not a complete corresponding-source determination. No source archive or installer is published by the audit job.
+
+An initial approved schema-2 policy may opt into renewal: include renewal.input_files and each platform's baseline_review from the draft. The policy's exact file SHA-256 remains RC_APPROVAL. For a reviewed bundled conda package with a single approved notice-only SPDX license, set auto_update=true only after verifying its actual attribution, notice and absence of further obligations. CI may then accept a new exact conda package version/build on the same conda-forge platform/channel if all observed license bytes, component keys, payload paths and other provenance are unchanged and only conda lock inputs have changed. It still tests and fingerprints the new package. Do not opt in for embedded components, GPL/LGPL, custom or vendor terms. New/removed components, changed notice bytes, source-required version changes, upstream patches and packaging recipes remain fail-closed. No new owner approval hash is required for a permitted renewal; all external corresponding-source archives must still be verified at release time.
+
+The initial review status is in [initial-redistribution-audit.md](initial-redistribution-audit.md). The current candidate is NOT cleared for redistribution.
+
 ## First review and dependency updates
 
 1. Run Development installer smoke on the exact candidate. Download `package-report-ubuntu-24.04`, `package-report-macos-15` and `windows-cross-qualification-attempt-N`. Each includes `dist/release-inventory.json`, `dist/observed-notices.zip`, and package/proof metadata. These are review evidence, not a declaration of compliance. Do not publish or approve an installer from them.
@@ -23,7 +31,7 @@ The official RC workflow is `.github/workflows/release-rc.yml`. It creates a Git
    - `WINDOWS_SDK_ACCEPT_LICENSE=true` only after reviewing the pinned Microsoft SDK's use terms.
    - `SDK_CACHE_APPROVED=true` only after reviewing runtime artifact transfer. These explicit approvals remain required on RC tags (development-only fallbacks do not apply).
 
-There is intentionally no approved policy committed by default. Do not put placeholder hashes or pretend an approval exists. The owner approval is reusable across RC versions and source commits while dependency inputs, review policy, component provenance, observed notice bytes and staged file layout are unchanged. Changed inputs, packages, licenses, Inno engine/VC runtime, or file layout cause rejection and require updated evidence and review. Build/file hashes are separately bound to each release candidate, so rebuilding first-party code alone need not trigger another dependency review. Full Pixi locks are conservatively fingerprinted; changes anywhere in them require review.
+There is intentionally no approved policy committed by default. Do not put placeholder hashes or pretend an approval exists. The owner approval is reusable across RC versions and source commits while dependency inputs, review policy, component provenance, observed notice bytes and staged file layout are unchanged. Changed inputs, packages, licenses, Inno engine/VC runtime, or file layout cause rejection except for explicitly approved notice-only conda renewals described above. Build/file hashes are separately bound to each release candidate, so rebuilding first-party code alone need not trigger another dependency review. Full Pixi locks are conservatively fingerprinted; changes anywhere in them require review.
 
 ## Release
 
