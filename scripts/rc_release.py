@@ -203,7 +203,8 @@ def verify_evidence(tag, sha, runner, directory, approval, root):
             require(json.loads(cross)["producer_sha"] == sha and q["status"] == "qualified"
                     and q["manifest_sha256"] == cross_hash and q["installer"] == report
                     and q["render"] == render and cross_artifact.real_proof(render)
-                    and render.get("toolchain_probe") == "passed",
+                    and render.get("toolchain_probe") == "passed"
+                    and render.get("late_registry_probe") == "passed",
                     "Downloaded Windows cross qualification mismatch")
         compliance.verify_cycles(runner, directory, sha, approval, cross_hash)
 

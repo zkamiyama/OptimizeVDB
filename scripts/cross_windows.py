@@ -343,6 +343,7 @@ def produce(jobs):
         shutil.rmtree(PAYLOAD)
     shutil.copytree(SDK/"runtime",PAYLOAD/"sdk")
     for folder,paths in (("tests",[SDK/"probe-build"/artifact.PROBES[0],
+                                   SDK/"probe-build"/artifact.REGISTRY_DLL,
                                    SDK/"core-build"/artifact.PROBES[1],
                                    SDK/"toolchain-probe-build"/artifact.PROBES[2],
                                    SDK/"toolchain-probe-build"/artifact.TOOLCHAIN_DLL]),
@@ -386,7 +387,7 @@ def qualify(archive_path, expected_digest, expected_key):
     system=Path(os.environ["SYSTEMROOT"])/"System32"
     for name in artifact.WORKERS:
         resolve_dependencies(runtime/name,runtime,runtime,system)
-    for name in artifact.PROBES:
+    for name in (*artifact.PROBES, artifact.REGISTRY_DLL):
         resolve_dependencies(PAYLOAD/"tests"/name,PAYLOAD/"tests",runtime,system)
     for name in artifact.LAUNCHERS:
         launchers=PAYLOAD/"launchers"
@@ -396,8 +397,8 @@ def qualify(archive_path, expected_digest, expected_key):
         result=run(PAYLOAD/"tests"/name,env=env,cwd=runtime,capture=True)
         print(result.stdout,result.stderr,flush=True)
         if name==artifact.PROBES[0]:
-            require(all(marker in result.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK")),
-                    "USD stage/ordered constructor and destructor probe failed")
+            require(all(marker in result.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK", "OVDB_SDK_LATE_REGISTRY_OK")),
+                    "USD stage/ordered constructor, destructor and late DLL registry probe failed")
     app_env=os.environ.copy()
     app_env.update(OPTIMIZEVDB_WORKER=str(runtime/artifact.WORKERS[0]),
                    OPTIMIZEVDB_RENDERER=str(runtime/artifact.WORKERS[1]),
@@ -410,7 +411,7 @@ def qualify(archive_path, expected_digest, expected_key):
     result=json.loads(proof.read_text(encoding="utf-8"))
     require(artifact.real_proof(result),"Actual Windows render proof missing")
     sdk_layout.verify(runtime)
-    result.update(toolchain_probe="passed",sdk_runtime_sha256=digest(runtime/"sdk-runtime.json"),cross_key=record["key"],
+    result.update(toolchain_probe="passed",late_registry_probe="passed",sdk_runtime_sha256=digest(runtime/"sdk-runtime.json"),cross_key=record["key"],
                   cross_archive_sha256=expected_digest,
                   launcher_sha256={name:digest(PAYLOAD/"launchers"/name) for name in artifact.LAUNCHERS})
     proof.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")

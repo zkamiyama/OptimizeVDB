@@ -4,6 +4,7 @@
 patches = [
   "openusd/0001-tbb-version.patch",
   "openusd/0002-msvc-compatible.patch",
+  "openusd/0003-clangcl-registry-order.patch",
 ]
 
 [cycles]

@@ -9,7 +9,7 @@ from scripts import cross_artifact as c
 
 def fixture(tmp_path):
     root = tmp_path / "cross-windows"
-    for folder, names in (("sdk", c.WORKERS), ("tests", (*c.PROBES, c.TOOLCHAIN_DLL)), ("launchers", c.LAUNCHERS)):
+    for folder, names in (("sdk", c.WORKERS), ("tests", (*c.PROBES, c.TOOLCHAIN_DLL, c.REGISTRY_DLL)), ("launchers", c.LAUNCHERS)):
         (root / folder).mkdir(parents=True)
         for name in names:
             (root / folder / name).write_bytes(name.encode())
@@ -73,13 +73,17 @@ def test_qualification_requires_real_render_and_installer(tmp_path):
     proof = {"status": "qualified", "manifest_sha256": c.digest(root / c.MARKER),
              "render": {"renderer": "hdCycles", "device": {"backend": "CPU"},
                         "volume_signal": .1, "lossless_max_abs": 0, "world_spread": 0,
-                        "live_scene_index": {"initial_field_loads": 1}, "toolchain_probe": "passed"},
+                        "live_scene_index": {"initial_field_loads": 1}, "toolchain_probe": "passed", "late_registry_probe": "passed"},
              "installer": {"installer_provider": "inno", "staged_smoke": "passed", "installer_smoke": "passed"}}
     c.verify_qualification(root, proof)
     proof["render"].pop("toolchain_probe")
     with pytest.raises(RuntimeError, match="Windows DLL ABI proof"):
         c.verify_qualification(root, proof)
     proof["render"]["toolchain_probe"] = "passed"
+    proof["render"].pop("late_registry_probe")
+    with pytest.raises(RuntimeError, match="late-loaded TfType registry proof"):
+        c.verify_qualification(root, proof)
+    proof["render"]["late_registry_probe"] = "passed"
     proof["installer"]["installer_smoke"] = "failed"
     with pytest.raises(RuntimeError, match="installed Inno smoke"):
         c.verify_qualification(root, proof)
@@ -128,4 +132,11 @@ def test_missing_toolchain_binary_rejected(tmp_path):
     (root/"tests"/c.TOOLCHAIN_DLL).unlink()
     c.seal(root, identity, "a"*40)
     with pytest.raises(RuntimeError, match="lacks ovdb-toolchain-dll"):
+        c.verify(root, identity["source"], record["key"])
+
+def test_missing_late_registry_dll_rejected(tmp_path):
+    root, identity, record = fixture(tmp_path)
+    (root/"tests"/c.REGISTRY_DLL).unlink()
+    c.seal(root, identity, "a"*40)
+    with pytest.raises(RuntimeError, match="lacks ovdb-usd-registry-probe"):
         c.verify(root, identity["source"], record["key"])

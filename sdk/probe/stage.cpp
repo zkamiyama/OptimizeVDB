@@ -6,6 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/base/tf/dl.h>
+#include <pxr/base/tf/registryManager.h>
+#include <pxr/base/tf/type.h>
+#include <pxr/base/arch/library.h>
+#include <filesystem>
 #include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
@@ -37,7 +42,7 @@ ARCH_DESTRUCTOR(ovdb_arch_dtor_early, 10) {
 }
 ARCH_DESTRUCTOR(ovdb_arch_dtor_late, 20) { dtor_trace = dtor_trace * 10 + 2; }
 
-int main() {
+int main(int argc, char** argv) {
     if (ctor_trace != 12) {
         std::cerr << "OpenUSD constructor priority/retention failure: " << ctor_trace << std::endl;
         return 7;
@@ -72,6 +77,32 @@ int main() {
         for (const auto& error : errors) std::cerr << error.GetCommentary() << std::endl;
         return 6;
     }
+    // The stage/core DLLs are already loaded, so TfType has subscribed.
+    // Keep the declared handles across the late DLL load; do not resubscribe
+    // or explicitly flush the registry after loading (that would mask the bug).
+    TfRegistryManager::GetInstance().SubscribeTo<TfType>();
+    const TfType first = TfType::Declare("OvdbLateRegistryProbeA");
+    const TfType second = TfType::Declare("OvdbLateRegistryProbeB");
+    if (first.GetFactory<TfType::FactoryBase>() || second.GetFactory<TfType::FactoryBase>())
+        return 9;
+    if (argc < 1) return 10;
+    const auto dll = std::filesystem::absolute(std::filesystem::u8path(argv[0]))
+        .parent_path() / "ovdb-usd-registry-probe.dll";
+    std::string loadError;
+    if (!TfDlopen(dll.u8string(), ARCH_LIBRARY_NOW, &loadError)) {
+        std::cerr << "Late OpenUSD registry DLL could not load: " << loadError << std::endl;
+        return 10;
+    }
+    if (!first.GetFactory<TfType::FactoryBase>() || !second.GetFactory<TfType::FactoryBase>()) {
+        std::cerr << "Late OpenUSD registry DLL did not publish both TfType factories" << std::endl;
+        return 11;
+    }
+    if (!errors.IsClean()) {
+        for (const auto& error : errors) std::cerr << error.GetCommentary() << std::endl;
+        return 12;
+    }
+    // Keep the DLL loaded: its registered C++ types/factories are still live.
+    std::cout << "OVDB_SDK_LATE_REGISTRY_OK" << std::endl;
     stage_ready = true;
     std::cout << "OVDB_SDK_STAGE_OK" << std::endl;
     return 0;

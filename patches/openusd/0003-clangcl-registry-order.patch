@@ -1,0 +1,58 @@
+diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
+--- a/pxr/base/arch/attributes.h
++++ b/pxr/base/arch/attributes.h
+@@ -237,13 +237,25 @@
+ // loaded.
+ template <class StaticInit>
+ struct ARCH_HIDDEN Arch_PerLibInit {
+-    Arch_PerLibInit() { /* "use" of init here forces instantiation */
+-        (void)init; }
+-private:
+-    static StaticInit init;
+-};
+-template <class StaticInit>
+-StaticInit Arch_PerLibInit<StaticInit>::init;
++#if defined(ARCH_OS_WINDOWS) && defined(__clang__) && defined(_MSC_VER)
++    // clang-cl may order template static member initializers differently
++    // from MSVC. A function-local static is initialized synchronously on
++    // first use, once per linked image, without eager header initialization.
++    Arch_PerLibInit() { EnsureInitialized(); }
++    static void EnsureInitialized() {
++        static StaticInit init;
++    }
++#else
++    Arch_PerLibInit() { /* "use" of init here forces instantiation */
++        (void)init; }
++private:
++    static StaticInit init;
++#endif
++};
++#if !(defined(ARCH_OS_WINDOWS) && defined(__clang__) && defined(_MSC_VER))
++template <class StaticInit>
++StaticInit Arch_PerLibInit<StaticInit>::init;
++#endif
+ 
+ #define _ARCH_CAT_NOEXPAND(a, b) a ## b
+ #define _ARCH_CAT(a, b) _ARCH_CAT_NOEXPAND(a, b)
+diff --git a/pxr/base/tf/registryManager.h b/pxr/base/tf/registryManager.h
+--- a/pxr/base/tf/registryManager.h
++++ b/pxr/base/tf/registryManager.h
+@@ -108,9 +108,15 @@
+ 
+ namespace {
+ struct Tf_RegistryStaticInit {
+-    Tf_RegistryStaticInit() {
+-        Tf_RegistryInitCtor(TF_PP_STRINGIZE(MFB_ALT_PACKAGE_NAME));
+-    }
++    Tf_RegistryStaticInit() {
++#if defined(ARCH_OS_WINDOWS) && defined(__clang__) && defined(_MSC_VER)
++        // The Windows COFF registration records must be visited before
++        // clearing the active library, including when a DLL is loaded after
++        // TfType has already subscribed. Do not rely on template init order.
++        Arch_PerLibInit<Arch_ConstructorInit>::EnsureInitialized();
++#endif
++        Tf_RegistryInitCtor(TF_PP_STRINGIZE(MFB_ALT_PACKAGE_NAME));
++    }
+     ~Tf_RegistryStaticInit() {
+         Tf_RegistryInitDtor(TF_PP_STRINGIZE(MFB_ALT_PACKAGE_NAME));
+     }

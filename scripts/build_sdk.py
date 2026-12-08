@@ -209,10 +209,10 @@ def probe(root, identity, jobs):
     built = configure(root, SPEC / "probe", "probe-build", jobs, [], install=False)
     with tempfile.TemporaryDirectory(prefix="ovdb-sdk-stage-") as temp:
         runtime = Path(temp) / "sdk"
-        assemble(root, runtime, identity, [built / "usd-stage-probe.exe"])
+        assemble(root, runtime, identity, [built / "usd-stage-probe.exe", built / "ovdb-usd-registry-probe.dll"])
         completed = run(runtime / "usd-stage-probe.exe", cwd=Path(temp), env=runtime_env(runtime), capture=True)
         print(completed.stdout, completed.stderr, flush=True)
-        if not all(marker in completed.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK")):
+        if not all(marker in completed.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK", "OVDB_SDK_LATE_REGISTRY_OK")):
             raise RuntimeError("OpenUSD stage probe did not produce its success marker")
 
 
@@ -520,8 +520,9 @@ def build(root, jobs):
         probe_runtime = Path(temp) / "sdk"
         shutil.copytree(runtime, probe_runtime)
         sdk_layout.copy_file(probe_exe, probe_runtime / probe_exe.name)
+        sdk_layout.copy_file(probe_exe.parent / "ovdb-usd-registry-probe.dll", probe_runtime / "ovdb-usd-registry-probe.dll")
         result = run(probe_runtime / probe_exe.name, cwd=Path(temp), env=runtime_env(probe_runtime), capture=True)
-        if not all(marker in result.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK")):
+        if not all(marker in result.stdout for marker in ("OVDB_SDK_STAGE_OK", "OVDB_SDK_ARCH_INIT_OK", "OVDB_SDK_LATE_REGISTRY_OK")):
             raise RuntimeError("Final runtime failed USD stage proof")
     # CTest uses the new C++ SDK only, not the Pixi native libraries.
     run(shutil.which("ctest"), "--test-dir", core, "--output-on-failure", env=runtime_env(runtime))
