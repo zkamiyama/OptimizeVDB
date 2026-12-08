@@ -1,0 +1,52 @@
+name: Patch compatibility
+on:
+  pull_request:
+    paths:
+      - 'patches/**'
+      - 'scripts/patches.py'
+      - 'tests/test_patches.py'
+      - 'tests/test_release_compliance.py'
+      - 'scripts/release_compliance.py'
+      - 'scripts/package.py'
+      - 'pixi.toml'
+      - 'pixi.lock'
+      - 'sdk/sources.json'
+      - 'sdk/vcpkg.json'
+      - 'renderer/cycles-pin.txt'
+      - '.github/workflows/patches.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply all stacks to exact upstream revisions
+        run: python -m scripts.patches check
+  windows-fixtures:
+    name: Windows Git patch regression (no compiler)
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+          cache: false
+      - name: Resolve existing Windows test environment
+        run: pixi install --locked -e cross-test
+      - name: Test LF fixtures and CRLF patch transport before SDK build
+        run: pixi run --locked -e cross-test python -m pytest -q tests/test_patches.py
+      - name: Check Inno provenance before expensive cross compilation
+        run: pixi run --locked -e cross-test python -m pytest -q tests/test_release_compliance.py
+      - name: Discover and fingerprint actual installed Inno engine
+        run: pixi run --locked -e cross-test python -c "from scripts.release_compliance import find_inno_compiler, inno_inventory; p=find_inno_compiler(); print(p); print(inno_inventory(p))"

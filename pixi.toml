@@ -1,0 +1,88 @@
+[workspace]
+name = "optimizevdb"
+version = "0.1.0"
+channels = ["conda-forge"]
+platforms = ["linux-64", "win-64", "osx-arm64", "osx-64"]
+
+[dependencies]
+python = "3.12.*"
+pytest = ">=8,<10"
+psutil = ">=5.9,<8"
+
+[feature.native.dependencies]
+openvdb = "13.0.*"
+cmake = ">=3.29,<5"
+ninja = ">=1.11,<2"
+nlohmann_json = ">=3.11,<4"
+tbb-devel = "*"
+libboost-devel = "*"
+blosc = "*"
+zlib = "*"
+libzlib = "*"
+
+[feature.native.target.linux-64.dependencies]
+clang_linux-64 = ">=20,<24"
+clangxx_linux-64 = ">=20,<24"
+mold = ">=2.40,<4"
+sccache = "*"
+
+[feature.native.target.osx-arm64.dependencies]
+cxx-compiler = "*"
+
+[feature.native.target.osx-64.dependencies]
+cxx-compiler = "*"
+
+[feature.native.tasks]
+build = "python scripts/build_native.py"
+test-native = { cmd = "ctest --test-dir build/native --output-on-failure", depends-on = ["build"] }
+test = { cmd = "python -m pytest -q", depends-on = ["test-native"] }
+cli = "python -m optimizevdb"
+benchmark = { cmd = "python -m scripts.benchmark", depends-on = ["build"] }
+
+[feature.gui.dependencies]
+pyside6 = ">=6.8,<7"
+numpy = ">=1.26,<3"
+
+[feature.gui.tasks]
+gui = "python -m optimizevdb.gui"
+
+[feature.package.dependencies]
+pyinstaller = ">=6,<7"
+
+[feature.package.target.linux-64.dependencies]
+patchelf = "*"
+
+[feature.package.target.win-64.dependencies]
+nsis = "*"
+pefile = "*"
+
+[feature.legacy-package.tasks]
+package = { cmd = "python -m scripts.package", depends-on = ["build"] }
+
+[feature.sdk-tools.dependencies]
+cmake = ">=3.29,<5"
+ninja = ">=1.11,<2"
+git = "*"
+
+[feature.cross-tools.dependencies]
+pefile = "*"
+
+# Windows cross LLVM is the hash-pinned upstream distribution in sdk/windows-toolchain.json.
+# The conda-forge LLVM split lacks required MSVC utilities and adds Linux driver config.
+
+[feature.cross-target-test.target.win-64.dependencies]
+pefile = "*"
+vc14_runtime = ">=14.44,<15"
+
+[feature.sdk-tools.tasks]
+sdk-prepare = "python -m scripts.build_sdk prepare"
+sdk-build = { cmd = "python -m scripts.build_sdk build", depends-on = ["sdk-prepare"] }
+package = { cmd = "python -m scripts.package --sdk-runtime build/sdk/runtime", depends-on = ["sdk-build"] }
+
+[environments]
+cross-build = ["sdk-tools", "cross-tools"]
+cross-test = ["gui", "cross-target-test"]
+sdk-package = ["sdk-tools", "gui", "package"]
+native = ["native"]
+desktop = ["native", "gui"]
+package = ["native", "gui", "package", "legacy-package"]

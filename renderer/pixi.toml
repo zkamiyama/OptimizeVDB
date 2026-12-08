@@ -1,0 +1,57 @@
+[workspace]
+name = "optimizevdb-renderer"
+channels = ["conda-forge"]
+platforms = ["linux-64", "win-64", "osx-arm64", "osx-64"]
+
+[dependencies]
+python = "3.12.*"
+cmake = ">=3.29,<5"
+ninja = "*"
+git = "*"
+openusd = "26.05.*"
+epoxy = ">=1.5.10,<2"
+libboost-python-devel = "*"
+openvdb = "13.0.*"
+nanovdb = "*"
+openimageio = "*"
+fmt = "*"
+openexr = "*"
+opencolorio = "*"
+pugixml = "*"
+libboost-devel = "*"
+tbb-devel = "*"
+blosc = "*"
+zlib = "*"
+zstd = "*"
+nlohmann_json = "*"
+
+[target.win-64.dependencies]
+vc14_runtime = ">=14.44,<15"
+pefile = "*"
+
+[target.linux-64.dependencies]
+clang_linux-64 = ">=20,<24"
+clangxx_linux-64 = ">=20,<24"
+mold = ">=2.40,<4"
+sccache = "*"
+
+[target.osx-arm64.dependencies]
+cxx-compiler = "*"
+sse2neon = "*"
+
+[target.osx-64.dependencies]
+cxx-compiler = "*"
+
+[tasks]
+build = "python build.py"
+
+[feature.cuda]
+platforms = ["linux-64", "win-64"]
+
+[feature.cuda.dependencies]
+cuda-nvcc = "12.8.*"
+cuda-cudart-dev = "12.8.*"
+cuda-nvrtc-dev = "12.8.*"
+
+[environments]
+cuda = ["cuda"]

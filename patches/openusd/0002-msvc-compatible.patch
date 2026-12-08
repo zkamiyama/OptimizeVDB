@@ -1,0 +1,109 @@
+diff --git a/pxr/base/arch/defines.h b/pxr/base/arch/defines.h
+--- a/pxr/base/arch/defines.h
++++ b/pxr/base/arch/defines.h
+@@ -58,7 +58,12 @@
+ // Compiler
+ //
+ 
+-#if defined(__clang__)
++// Select the MSVC-compatible implementation on Windows, including clang-cl.
++// Do not change compiler-provided identity macros or the CMake compiler ID.
++#if defined(ARCH_OS_WINDOWS) && defined(_MSC_VER)
++#define ARCH_COMPILER_MSVC
++#define ARCH_COMPILER_MSVC_VERSION _MSC_VER
++#elif defined(__clang__)
+ #define ARCH_COMPILER_CLANG
+ #define ARCH_COMPILER_CLANG_MAJOR __clang_major__
+ #define ARCH_COMPILER_CLANG_MINOR __clang_minor__
+@@ -96,7 +101,9 @@
+ // See here for more detail about MSVC's preprocessors:
+ // https://learn.microsoft.com/en-us/cpp/preprocessor/preprocessor-experimental-overview
+ #if defined(ARCH_COMPILER_MSVC)
+-    #if !defined(_MSVC_TRADITIONAL) || _MSVC_TRADITIONAL
++    // clang-cl has a conforming preprocessor and may omit this MSVC macro.
++    #if (defined(_MSVC_TRADITIONAL) && _MSVC_TRADITIONAL) || \
++        (!defined(_MSVC_TRADITIONAL) && !defined(__clang__))
+     #define ARCH_PREPROCESSOR_MSVC_TRADITIONAL
+     #endif
+ #endif
+@@ -121,7 +128,8 @@
+ // The definitions will only be defined if the compiler is actually
+ // building with a specific sanitizer. The absence of a definition
+ // means the compiler is not building with that sanitizer.
+-#if defined(ARCH_COMPILER_CLANG)
++// Sanitizer detection follows the real compiler capability, not the ABI path.
++#if defined(__clang__)
+     #if defined(__has_feature)
+         #if __has_feature(address_sanitizer)
+             #define ARCH_SANITIZE_ADDRESS
+diff --git a/cmake/defaults/CXXDefaults.cmake b/cmake/defaults/CXXDefaults.cmake
+--- a/cmake/defaults/CXXDefaults.cmake
++++ b/cmake/defaults/CXXDefaults.cmake
+@@ -13,12 +13,14 @@
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+-if (CMAKE_COMPILER_IS_GNUCXX)
++# Use the existing MSVC profile for every MSVC-compatible frontend,
++# including clang-cl. Keep the actual CMake compiler identity intact.
++if (MSVC)
++    include(msvcdefaults)
++elseif (CMAKE_COMPILER_IS_GNUCXX)
+     include(gccdefaults)
+ elseif ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
+     include(clangdefaults)
+-elseif(MSVC)
+-    include(msvcdefaults)
+ endif()
+ 
+ _add_define(GL_GLEXT_PROTOTYPES)
+diff --git a/pxr/base/arch/attributes.h b/pxr/base/arch/attributes.h
+--- a/pxr/base/arch/attributes.h
++++ b/pxr/base/arch/attributes.h
+@@ -302,14 +302,26 @@
+ #    include "pxr/base/arch/api.h"
+     
+ // Entry for a constructor/destructor in the custom section.
+-    __declspec(align(16))
+-    struct Arch_ConstructorEntry {
++    struct __declspec(align(16)) Arch_ConstructorEntry {
+         typedef void (__cdecl *Type)(void);
+         Type function;
+         unsigned int version:24;    // USD version
+         unsigned int priority:8;    // Priority of function
+     };
+ 
++// Each entry must occupy exactly one aligned PE section slot.
++static_assert(sizeof(Arch_ConstructorEntry) == 16 &&
++              alignof(Arch_ConstructorEntry) == 16,
++              "Unexpected Windows constructor entry layout");
++
++// clang-cl can eliminate the unused MSVC retention workaround under
++// optimization. Keep each actual COFF record, not only its callback.
++#   if defined(__clang__)
++#       define _ARCH_COFF_KEEP __attribute__((used))
++#   else
++#       define _ARCH_COFF_KEEP
++#   endif
++
+ // Declare the special sections.
+ #   pragma section(".pxrctor", read)
+ #   pragma section(".pxrdtor", read)
+@@ -329,7 +341,7 @@
+ #   define ARCH_CONSTRUCTOR(_name, _priority)                                  \
+     static void _name();                                                       \
+     namespace {                                                                \
+-    __declspec(allocate(".pxrctor"))                                           \
++    __declspec(allocate(".pxrctor")) _ARCH_COFF_KEEP                                           \
+     static const Arch_ConstructorEntry                                         \
+     _ARCH_CAT_NOEXPAND(arch_ctor_, _name) = {                                  \
+         reinterpret_cast<Arch_ConstructorEntry::Type>(&_name),                 \
+@@ -348,7 +360,7 @@
+ #   define ARCH_DESTRUCTOR(_name, _priority)                                   \
+     static void _name();                                                       \
+     namespace {                                                                \
+-    __declspec(allocate(".pxrdtor"))                                           \
++    __declspec(allocate(".pxrdtor")) _ARCH_COFF_KEEP                                           \
+     static const Arch_ConstructorEntry                                         \
+     _ARCH_CAT_NOEXPAND(arch_dtor_, _name) = {                                  \
+         reinterpret_cast<Arch_ConstructorEntry::Type>(&_name),                 \

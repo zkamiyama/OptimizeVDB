@@ -1,0 +1,30 @@
+diff --git a/src/cmake/configure_build.cmake b/src/cmake/configure_build.cmake
+--- a/src/cmake/configure_build.cmake
++++ b/src/cmake/configure_build.cmake
+@@ -29,7 +29,7 @@
+ if(CMAKE_COMPILER_IS_GNUCXX)
+   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wno-sign-compare -fno-strict-aliasing -fPIC")
+   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-sign-compare -Wno-invalid-offsetof -fno-strict-aliasing -std=c++17 -fPIC")
+-elseif(CMAKE_C_COMPILER_ID MATCHES "Clang")
++elseif(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT (MSVC AND CMAKE_CROSSCOMPILING))
+   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wno-sign-compare -fno-strict-aliasing -fPIC")
+   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-sign-compare -Wno-invalid-offsetof -fno-strict-aliasing -std=c++17 -fPIC")
+ endif()
+@@ -46,8 +46,15 @@
+   string(APPEND CMAKE_EXE_LINKER_FLAGS " -Xlinker -no_warn_duplicate_libraries")
+   string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Xlinker -no_warn_duplicate_libraries")
+ elseif(MSVC)
+-  set(CMAKE_CXX_FLAGS "/nologo /J /Gd /EHsc /bigobj /MP /std:c++17 /utf-8" CACHE STRING "MSVC MD C++ flags " FORCE)
+-  set(CMAKE_C_FLAGS "/nologo /J /Gd /MP /bigobj /utf-8" CACHE STRING "MSVC MD C++ flags " FORCE)
++  if(CMAKE_CROSSCOMPILING)
++    # Keep the toolchain-provided target, sysroot and VFS options.
++    # Do not cache the appended project flags: reconfigure must not duplicate them.
++    string(APPEND CMAKE_CXX_FLAGS " /nologo /J /Gd /EHsc /bigobj /MP /utf-8")
++    string(APPEND CMAKE_C_FLAGS " /nologo /J /Gd /MP /bigobj /utf-8")
++  else()
++    set(CMAKE_CXX_FLAGS "/nologo /J /Gd /EHsc /bigobj /MP /std:c++17 /utf-8" CACHE STRING "MSVC MD C++ flags " FORCE)
++    set(CMAKE_C_FLAGS "/nologo /J /Gd /MP /bigobj /utf-8" CACHE STRING "MSVC MD C++ flags " FORCE)
++  endif()
+ 
+   if(CMAKE_CL_64)
+     set(CMAKE_CXX_FLAGS_DEBUG "/Od /RTC1 /MDd /Zi" CACHE STRING "MSVC MD flags " FORCE)

@@ -1,0 +1,13 @@
+diff --git a/src/cmake/external_libs.cmake b/src/cmake/external_libs.cmake
+index a6e52d1d2c9ee91f9e0d8282e792068a5e9d323e..e1d1f8f49fecf038ae67283d69f022c32fd59746 100644
+--- a/src/cmake/external_libs.cmake
++++ b/src/cmake/external_libs.cmake
+@@ -198,7 +198,7 @@
+ 
+   set_and_warn_library_found("USD" USD_FOUND WITH_USD)
+ 
+-  set(WITH_PYTHON ON)
++  set(WITH_PYTHON OFF)
+ 
+   if(NOT USD_OVERRIDE_PYTHON)
+     if(WIN32)

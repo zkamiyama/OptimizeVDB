@@ -1,0 +1,36 @@
+diff --git a/portfile.cmake b/portfile.cmake
+index 5943a0112e6f2fa8a7509d4f14a1d130946d95de..d43ef7e651b1230907d818c1001d64976fd624e0 100644
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -23,8 +23,29 @@
+         message(FATAL_ERROR "Cannot find Windows ${WINDOWS_SDK} SDK. File does not exist: ${DISPLAY}")
+     endif()
+ 
+-    file(INSTALL "${HEADERSPATH}/GL/gl.h" DESTINATION "${CURRENT_PACKAGES_DIR}/include/GL")
+-    file(INSTALL "${HEADERSPATH}/GL/glu.h" DESTINATION "${CURRENT_PACKAGES_DIR}/include/GL")
++    # On Linux the xwin SDK retains Microsoft header spellings. Resolve the
++    # real file, then install the canonical vcpkg spelling; never synthesize a
++    # missing SDK header or change the fingerprinted SDK tree.
++    foreach(header IN ITEMS gl.h glu.h)
++        set(source "${HEADERSPATH}/GL/${header}")
++        if(NOT EXISTS "${source}")
++            file(GLOB gl_headers "${HEADERSPATH}/GL/*")
++            set(matches "")
++            foreach(candidate IN LISTS gl_headers)
++                get_filename_component(basename "${candidate}" NAME)
++                string(TOLOWER "${basename}" folded)
++                if(folded STREQUAL header)
++                    list(APPEND matches "${candidate}")
++                endif()
++            endforeach()
++            list(LENGTH matches count)
++            if(NOT count EQUAL 1)
++                message(FATAL_ERROR "Missing or ambiguous SDK GL header ${header}: ${matches}; available: ${gl_headers}")
++            endif()
++            list(GET matches 0 source)
++        endif()
++        file(INSTALL "${source}" DESTINATION "${CURRENT_PACKAGES_DIR}/include/GL" RENAME "${header}")
++    endforeach()
+     file(INSTALL "${LIBGLFILEPATH}" DESTINATION "${CURRENT_PACKAGES_DIR}/lib")
+     file(INSTALL "${LIBGLUFILEPATH}" DESTINATION "${CURRENT_PACKAGES_DIR}/lib")
+     if (NOT VCPKG_BUILD_TYPE)

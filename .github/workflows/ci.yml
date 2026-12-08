@@ -1,0 +1,60 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  PIXI_LOCKED: 'true'
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      OPTIMIZEVDB_FAST_BUILD: '1'
+      OPTIMIZEVDB_BUILD_JOBS: '4'
+      SCCACHE_DIR: ${{ github.workspace }}/build/sccache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+          cache: false
+      - name: Resolve Pixi dependencies
+        run: pixi install -e native
+      - name: Python syntax check
+        run: pixi run -e native python -m compileall -q optimizevdb scripts renderer
+      - name: Build and test
+        run: pixi run -e native test
+      - name: Synthetic benchmark
+        run: pixi run -e native benchmark
+      - name: Desktop tests
+        run: pixi run -e desktop test
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ matrix.os }}
+          path: benchmark.json
+      - name: Preserve resolved dependency lock for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixi-lock-${{ matrix.os }}
+          path: pixi.lock
+          if-no-files-found: ignore
+          retention-days: 7

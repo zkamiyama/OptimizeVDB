@@ -1,0 +1,17 @@
+diff --git a/portfile.cmake b/portfile.cmake
+index 3ae3cfaa8b9543ffa77c11dd03d266f382309362..eae5249e00f4b76689db5f3dcead2b330412f373 100644
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -12,6 +12,12 @@
+ string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "dynamic" BLOSC_SHARED)
+ 
+ file(REMOVE_RECURSE "${SOURCE_PATH}/internal-complibs")
++if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)
++    # OptimizeVDB owns runtime deployment; never query native VS registry on Linux.
++    vcpkg_replace_string("${SOURCE_PATH}/CMakeLists.txt"
++        "    include(InstallRequiredSystemLibraries)"
++        "    if(NOT CMAKE_CROSSCOMPILING)\n        include(InstallRequiredSystemLibraries)\n    endif()")
++endif()
+ 
+ vcpkg_cmake_configure(
+     SOURCE_PATH "${SOURCE_PATH}"

@@ -1,0 +1,21 @@
+diff --git a/portfile.cmake b/portfile.cmake
+index 89aaea25af28dbb0b2d2f79829ce9aa26ff97fba..e81a2f72a87409b3ca0045e5f46a73969674aad2 100644
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -16,6 +16,16 @@
+         hwloc TBB_DISABLE_HWLOC_AUTOMATIC_SEARCH
+ )
+ 
++if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)
++    if("hwloc" IN_LIST FEATURES)
++        # Explicit Windows target library, not host pkg-config or bundled fallback.
++        list(APPEND FEATURE_OPTIONS
++            "-DCMAKE_HWLOC_2_5_LIBRARY_PATH=${CURRENT_INSTALLED_DIR}/lib/libhwloc.lib"
++            "-DCMAKE_HWLOC_2_5_INCLUDE_PATH=${CURRENT_INSTALLED_DIR}/include"
++            "-DCMAKE_HWLOC_2_5_DLL_PATH=${CURRENT_INSTALLED_DIR}/bin/libhwloc-15.dll")
++    endif()
++endif()
++
+ vcpkg_cmake_configure(
+     SOURCE_PATH "${SOURCE_PATH}"
+     OPTIONS

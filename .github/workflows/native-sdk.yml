@@ -1,0 +1,229 @@
+name: Native SDK proof (Windows)
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Independent Windows cross SDK qualification stage
+        type: choice
+        options: [toolchain, dependencies, sdk, full]
+        default: full
+  workflow_call:
+    inputs:
+      rc_tag:
+        type: string
+        default: ''
+env:
+  PIXI_LOCKED: 'true'
+permissions:
+  contents: read
+concurrency:
+  group: windows-cross-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  cross-build:
+    name: Linux to Windows x64 (Clang-cl / LLD)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      # Explicit owner authorization, 2026-12-07, for Windows CPU development.
+      # Repository variables take precedence, including an explicit "false".
+      # No fallback approval for tags, forks, PR events or other branches.
+      WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
+      SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
+      RC_TAG: ${{ inputs.rc_tag }}
+      RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+      SDK_STAGE: ${{ inputs.stage || 'full' }}
+    outputs:
+      key: ${{ steps.identity.outputs.key }}
+      archive_sha256: ${{ steps.archive.outputs.sha256 }}
+      artifact_name: ${{ steps.archive.outputs.name }}
+      cache_hit: ${{ steps.runtime-cache.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+          cache: false
+      - name: Resolve host-only build tools
+        run: pixi install --locked -e cross-build
+      - name: Test cross artifact and existing SDK contracts
+        run: pixi run -e cross-build python -m pytest -q tests/test_patches.py tests/test_sdk_header_overlay.py tests/test_cpu_baseline.py tests/test_cross_artifact.py tests/test_cross_dependency_matrix.py tests/test_sdk_layout.py tests/test_sdk_backport.py tests/test_renderer_build.py
+      - name: Require owner approval for SDK use and binary transfer
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$RC_TAG" ]]; then
+            pixi run -e cross-build python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$(git rev-parse HEAD)"
+          fi
+          if [[ "$WINDOWS_SDK_ACCEPT_LICENSE" != true ]]; then
+            echo "::error::Review Microsoft SDK terms and set WINDOWS_SDK_ACCEPT_LICENSE=true in repository Actions variables"
+            exit 1
+          fi
+          if [[ "$SDK_CACHE_APPROVED" != true ]]; then
+            echo "::error::Review runtime binary redistribution and set SDK_CACHE_APPROVED=true before cross-runner transfer"
+            exit 1
+          fi
+      - name: Install non-LLVM Linux host build utilities
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config zip unzip curl bison flex nasm
+      - name: Verify upstream Windows cross LLVM distribution
+        run: pixi run --locked -e cross-build python -m scripts.cross_windows llvm
+      - name: Fetch authorized xwin sysroot (never cached or uploaded)
+        run: pixi run -e cross-build python -m scripts.cross_windows sysroot
+      - name: Identify compiler, exact sysroot and native inputs
+        id: identity
+        shell: bash
+        run: |
+          key=$(pixi run -e cross-build python -m scripts.cross_windows key)
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: env.SDK_STAGE == 'full' && env.RC_TAG == ''
+        id: runtime-cache
+        with:
+          path: |
+            build/cross-windows
+            build/cross-qualified.json
+          key: qualified-windows-cross-v1-${{ steps.identity.outputs.key }}
+          enableCrossOsArchive: true
+      - name: Require cached target qualification
+        if: steps.runtime-cache.outputs.cache-hit == 'true'
+        run: test -f build/cross-qualified.json
+      - name: Gate 0 - real C and C++20 CRT, DLL and resource link
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: pixi run -e cross-build python -m scripts.cross_windows toolchain
+      - name: Gate 1 - pinned vcpkg dependency graph
+        if: env.SDK_STAGE != 'toolchain' && steps.runtime-cache.outputs.cache-hit != 'true'
+        run: pixi run -e cross-build python -m scripts.cross_windows dependencies --jobs 4
+      - name: Gates 2-3 - OpenVDB and OpenUSD source SDK
+        if: (env.SDK_STAGE == 'sdk' || env.SDK_STAGE == 'full') && steps.runtime-cache.outputs.cache-hit != 'true'
+        run: pixi run -e cross-build python -m scripts.cross_windows sdk --jobs 4
+      - name: Gate 4 - hdCycles, workers and launchers
+        if: env.SDK_STAGE == 'full'
+        run: pixi run -e cross-build python -m scripts.cross_windows build --jobs 4
+      - name: Archive actual Windows-patched Cycles source (no SDK or build tree)
+        if: env.SDK_STAGE == 'full' && env.RC_TAG != ''
+        run: pixi run -e cross-build python -m scripts.release_compliance cycles --runner windows-2022 --directory rc-cross-source
+      - uses: actions/upload-artifact@v4
+        if: env.SDK_STAGE == 'full' && env.RC_TAG != ''
+        with:
+          name: rc-cross-source
+          path: rc-cross-source/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Seal transfer archive (no Microsoft development SDK or installer)
+        if: env.SDK_STAGE == 'full'
+        id: archive
+        shell: bash
+        run: |
+          hash=$(pixi run -e cross-build python -m scripts.cross_windows archive)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+          echo "sha256=$hash" >> "$GITHUB_OUTPUT"
+          echo "name=windows-cross-${{ steps.identity.outputs.key }}-attempt-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: env.SDK_STAGE == 'full'
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          path: build/cross-windows.tar
+          compression-level: 1
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-cross-build-report-attempt-${{ github.run_attempt }}
+          path: |
+            build/windows-cross-gates.json
+            build/sdk-cross-win64/toolchain-build.json
+            build/sdk-cross-win64/dependencies-build.json
+            build/sdk-cross-win64/vcpkg-result.json
+            build/cross-windows/cross-manifest.json
+            build/sdk-cross-win64/sdk-build.json
+            build/sdk-cross-win64/renderer-build.json
+            build/sdk-cross-win64/deps/vcpkg/status
+            pixi.lock
+          if-no-files-found: warn
+          retention-days: 7
+  windows-verify-package:
+    name: Windows execution and Inno packaging (no C++ compiler)
+    needs: cross-build
+    if: (inputs.stage || 'full') == 'full'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      NATIVE_KEY: ${{ needs.cross-build.outputs.key }}
+      ARCHIVE_SHA256: ${{ needs.cross-build.outputs.archive_sha256 }}
+      OPTIMIZEVDB_TRACE_RENDER: '1'
+      OPTIMIZEVDB_CI_BACKTRACE: '1'
+      RC_TAG: ${{ inputs.rc_tag }}
+      RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+          cache: false
+      - name: Resolve Python, Qt and redistributable VC runtime only
+        run: pixi install --locked -e cross-test
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.cross-build.outputs.artifact_name }}
+          path: build/incoming
+      - name: Gate 5 - Windows DLL ABI, PE imports, USD Stage, C++ roundtrip, Python suite, benchmark and real CPU render
+        shell: bash
+        run: pixi run -e cross-test python -m scripts.cross_windows qualify --archive build/incoming/cross-windows.tar --sha256 "$ARCHIVE_SHA256" --key "$NATIVE_KEY"
+      - uses: actions/download-artifact@v4
+        if: env.RC_TAG != ''
+        with:
+          name: rc-cross-source
+          path: rc-cross-source
+      - name: Gate 6 - package prebuilt launchers and runtime; actual Inno install and uninstall
+        shell: bash
+        run: |
+          args=(--sdk-runtime build/sdk/runtime --launchers build/cross-windows/launchers --installer-smoke)
+          if [[ -n "$RC_TAG" ]]; then args+=(--rc-tag "$RC_TAG"); fi
+          pixi run -e cross-test python -m scripts.package "${args[@]}"
+      - name: Bind successful target execution and installer proof to exact cross artifact
+        run: pixi run -e cross-test python -m scripts.cross_windows record-installer
+      - name: Collect qualified and reviewed Windows RC assets
+        if: env.RC_TAG != ''
+        shell: bash
+        run: pixi run -e cross-test python -m scripts.rc_release bundle --tag "$RC_TAG" --sha "$(git rev-parse HEAD)" --runner windows-2022
+      - uses: actions/upload-artifact@v4
+        if: env.RC_TAG != ''
+        with:
+          name: rc-package-windows-2022
+          path: rc-assets/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/cache/save@v4
+        if: needs.cross-build.outputs.cache_hit != 'true' && env.RC_TAG == ''
+        with:
+          path: |
+            build/cross-windows
+            build/cross-qualified.json
+          key: qualified-windows-cross-v1-${{ needs.cross-build.outputs.key }}
+          enableCrossOsArchive: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-cross-qualification-attempt-${{ github.run_attempt }}
+          path: |
+            build/cross-qualified.json
+            build/cross-windows/cross-manifest.json
+            sdk-render-smoke.json
+            sdk-runtime-report.json
+            benchmark.json
+            dist/package-report.json
+            dist/release-inventory.json
+            dist/observed-notices.zip
+            dist/OptimizeVDB/notices/*.json
+            pixi.lock
+          if-no-files-found: warn
+          retention-days: 30

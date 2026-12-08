@@ -1,0 +1,12 @@
+set(VCPKG_TARGET_ARCHITECTURE x64)
+set(VCPKG_CRT_LINKAGE dynamic)
+set(VCPKG_LIBRARY_LINKAGE dynamic)
+set(VCPKG_BUILD_TYPE release)
+# vcpkg desktop MSVC uses an empty system name; CMake's chainload sets Windows.
+set(VCPKG_CMAKE_SYSTEM_NAME "")
+set(VCPKG_LOAD_VCVARS_ENV OFF)
+set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/../toolchains/windows-clang.cmake")
+set(VCPKG_ENV_PASSTHROUGH OVDB_LLVM_BIN OVDB_XWIN_ROOT OVDB_XWIN_FINGERPRINT WindowsSdkDir WindowsSDKVersion)
+set(VCPKG_C_FLAGS "--target=x86_64-pc-windows-msvc --no-default-config /clang:-march=x86-64-v3 /winsysroot\"$ENV{OVDB_XWIN_ROOT}\"")
+set(VCPKG_CXX_FLAGS "--target=x86_64-pc-windows-msvc --no-default-config /clang:-march=x86-64-v3 /winsysroot\"$ENV{OVDB_XWIN_ROOT}\" /EHsc")
+set(VCPKG_LINKER_FLAGS "/winsysroot:\"$ENV{OVDB_XWIN_ROOT}\"")

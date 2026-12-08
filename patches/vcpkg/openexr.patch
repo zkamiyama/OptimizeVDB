@@ -1,0 +1,19 @@
+diff --git a/portfile.cmake b/portfile.cmake
+index 9414df424184115b5d582563e1e20458febe9c6f..202f3cd031ff41cc32f407fc358083e48c65e71a 100644
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -6,6 +6,14 @@
+     HEAD_REF main
+ )
+ 
++if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)
++    # clang-cl requires actual SSE4.1 target support for these intrinsics.
++    # Keep the existing portable fallback for baseline x64 builds.
++    vcpkg_replace_string("${SOURCE_PATH}/src/lib/OpenEXRCore/internal_zip.c"
++        [=[#if defined __SSE4_1__ || (_MSC_VER >= 1300 && (_M_IX86 || _M_X64) && !defined(_M_ARM64EC))]=]
++        [=[#if defined __SSE4_1__ || (!defined(__clang__) && _MSC_VER >= 1300 && (_M_IX86 || _M_X64) && !defined(_M_ARM64EC))]=])
++endif()
++
+ vcpkg_check_features(OUT_FEATURE_OPTIONS OPTIONS
+     FEATURES
+         tools   OPENEXR_BUILD_TOOLS

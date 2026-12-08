@@ -1,0 +1,603 @@
+"""Redistribution evidence and reusable, fail-closed owner review.
+
+A lock or an SPDX label is not legal clearance. Review the observed candidate
+components (including conservative build-only candidates) and the staged
+payload layout. Only exact, owner-approved policy bytes authorize publication.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import tarfile
+from urllib.parse import urlparse
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNERS = ("ubuntu-24.04", "windows-2022", "macos-15")
+HEX = re.compile(r"[0-9a-f]{64}")
+POLICY = Path("packaging/rc-compliance/policy.json")
+MATERIALS = POLICY.parent / "materials"
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def canonical_digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True).encode()).hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def relative_path(name):
+    p = PurePosixPath(name)
+    require(bool(name) and p.as_posix() == name and not p.is_absolute()
+            and ".." not in p.parts and "\\" not in name and ":" not in name,
+            f"Unsafe relative path: {name}")
+    return Path(*p.parts)
+
+
+def inputs(root=ROOT):
+    # Do not include the application version/tag or generated binaries. Any
+    # dependency pin, upstream patch or distribution recipe change is reviewed.
+    names = [
+        "pixi.lock", "renderer/pixi.lock", "renderer/cycles-pin.txt",
+        "sdk/sources.json", "sdk/vcpkg.json", "sdk/windows-toolchain.json",
+        "packaging/python-runtime-win64.json", "packaging/windows.iss",
+        "packaging/OptimizeVDB.spec", "packaging/runtime_deps.cmake",
+        "scripts/build_sdk.py", "scripts/native_stage.py", "scripts/package.py",
+        "scripts/python_runtime.py", "scripts/vc_runtime.py",
+        "scripts/release_compliance.py", "scripts/rc_release.py",
+        "scripts/cross_windows.py", "scripts/cross_artifact.py",
+        "scripts/native_bundle.py", "renderer/build.py",
+        "scripts/package_environment.py", "scripts/windows_dependencies.py",
+        "scripts/deb_dependencies.py", "packaging/windows-utf8.manifest",
+        "LICENSE", "LICENSING.md",
+    ]
+    paths = [root / name for name in names]
+    paths += sorted(p for folder in ("patches", "sdk/toolchains", "sdk/triplets")
+                    for p in (root / folder).rglob("*") if p.is_file())
+    require(all(p.is_file() for p in paths), "Missing redistribution input")
+    return {p.relative_to(root).as_posix():
+            hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            for p in paths}
+
+
+def license_file(path):
+    name = path.name.casefold()
+    if path.suffix.casefold() not in {"", ".txt", ".md", ".rst", ".html", ".htm", ".pdf", ".license"}:
+        return False
+    parts = [part.casefold() for part in path.parts]
+    return (name == "copyright" or name.startswith(("license", "licence", "copying", "notice"))
+            or "-license" in name or any(part in {"licenses", "conda-licenses", "sdk-licenses"}
+                                         for part in parts))
+
+
+def collect_conda_notices(prefix, dest, label):
+    """Use the resolved package cache, never guessed upstream license text."""
+    for meta in sorted((prefix / "conda-meta").glob("*.json")):
+        d = read(meta)
+        name = d.get("name", "")
+        require(re.fullmatch(r"[A-Za-z0-9_.-]+", name), "Invalid conda package name")
+        link = d.get("link") or {}
+        source = d.get("extracted_package_dir") or link.get("source")
+        if not source:
+            continue  # Record absent notices for review; do not invent them.
+        licenses = Path(source) / "info/licenses"
+        if not licenses.is_dir():
+            continue
+        for path in sorted(licenses.rglob("*")):
+            if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(licenses.resolve()):
+                target = dest / label / name / path.relative_to(licenses)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+
+
+def vcpkg_components(path):
+    result = {}
+    for paragraph in path.read_text(encoding="utf-8").split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in paragraph.splitlines()
+                      if ": " in line and not line.startswith((" ", "\t")))
+        if (fields.get("Architecture") != "ovdb-x64-windows-clang"
+                or fields.get("Status", "").split()[-1:] != ["installed"]):
+            continue
+        name = fields["Package"]
+        item = result.setdefault(name, {"name": name, "version": fields.get("Version", ""),
+                                         "port_version": fields.get("Port-Version", "0"), "features": []})
+        if fields.get("Feature"):
+            item["features"].append(fields["Feature"])
+        if fields.get("Version"):
+            item["version"] = fields["Version"]
+        if fields.get("Port-Version"):
+            item["port_version"] = fields["Port-Version"]
+    require(result and all(item["version"] for item in result.values()),
+            "Missing exact target vcpkg package versions")
+    for item in result.values():
+        item["features"] = sorted(set(item["features"]))
+    return result
+
+
+def payload_inventory(app):
+    result = {}
+    for path in sorted(app.rglob("*")):
+        relative = path.relative_to(app).as_posix()
+        parts = tuple(p.casefold() for p in path.relative_to(app).parts)
+        require("windows kits" not in parts and not any(
+            parts[i:i+3] == ("vc", "tools", "msvc") for i in range(len(parts))),
+            f"Microsoft development SDK in installer: {relative}")
+        require(not any(p in {"windows-sdk-headers.vfs.json", "windows-sdk-libraries.vfs.json",
+                              "xwin", "sysroot"} for p in parts),
+                f"Development sysroot in installer: {relative}")
+        if parts and parts[0] == "sdk":
+            require(path.suffix.casefold() not in {".lib", ".a", ".obj", ".o", ".pdb", ".exp"}
+                    and not any(p == "include" for p in parts),
+                    f"Development-only SDK file in installer: {relative}")
+        if path.is_symlink():
+            require(path.resolve().is_relative_to(app.resolve()) and path.exists(),
+                    f"Escaping or broken payload link: {relative}")
+            result[relative] = {"symlink": os.readlink(path)}
+        elif path.is_file():
+            result[relative] = {"sha256": digest(path), "bytes": path.stat().st_size}
+    require(result, "Empty installer payload")
+    return result
+
+
+def inno_installation(candidate):
+    """Resolve a real, complete compiler installation, not a PATH shim.
+
+    The current windows.iss uses the standard x86 Setup/SetupLdr engines,
+    even for an x64 application. Compare Windows filenames case-insensitively,
+    but return the actual on-disk ISCC path for hashing and invocation.
+    """
+    candidate = Path(candidate).resolve()
+    require(candidate.is_file() and candidate.name.casefold() == "iscc.exe",
+            f"Not an Inno Setup compiler: {candidate}")
+    files = {}
+    for path in sorted(candidate.parent.iterdir()):
+        if path.is_file():
+            key = path.name.casefold()
+            require(key not in files, f"Ambiguous Inno Setup filename: {path}")
+            files[key] = path
+    required = {"iscc.exe", "iscmplr.dll", "ispp.dll", "setup.e32", "setupldr.e32", "default.isl"}
+    missing = sorted(name for name in required
+                     if name not in files or files[name].stat().st_size == 0)
+    require(not missing, f"Incomplete Inno Setup installation at {candidate.parent}: {', '.join(missing)}")
+    return files["iscc.exe"]
+
+
+def find_inno_compiler():
+    candidates = []
+    path = shutil.which("ISCC.exe")
+    if path:
+        candidates.append(Path(path))
+    # Chocolatey can put an ISCC shim on PATH. Both x86 and x64 editions
+    # can be installed in either of these roots; support per-user installs.
+    roots = [Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
+             Path(os.environ.get("ProgramFiles", r"C:\Program Files"))]
+    if os.environ.get("ProgramW6432"):
+        roots.append(Path(os.environ["ProgramW6432"]))
+    if os.environ.get("LOCALAPPDATA"):
+        roots.append(Path(os.environ["LOCALAPPDATA"]) / "Programs")
+    for root in roots:
+        for version in (6, 7):
+            candidates.append(root / f"Inno Setup {version}" / "ISCC.exe")
+    failures = []
+    for candidate in dict.fromkeys(candidates):
+        if not candidate.is_file():
+            continue
+        try:
+            return inno_installation(candidate)
+        except RuntimeError as exc:
+            failures.append(str(exc))
+    raise RuntimeError("Install a complete Inno Setup 6 or 7 distribution. "
+                       + ("; ".join(failures) if failures else
+                          "No ISCC.exe found on PATH or in standard install directories."))
+
+
+def inno_inventory(inno):
+    compiler = inno_installation(inno)
+    root = compiler.parent
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        # The machine-specific uninstaller is not an input to ISCC.
+        if re.fullmatch(r"unins[0-9]+\.(?:exe|dat|msg)", path.name, re.I):
+            continue
+        if (path.suffix.casefold() in {".exe", ".dll", ".e32", ".e64", ".isl", ".bin",
+                                      ".iss", ".issig", ".ispublickey", ".bmp", ".ico"}
+                or license_file(path.relative_to(root))):
+            key = relative.casefold()
+            require(key not in files, f"Ambiguous Inno Setup provenance path: {relative}")
+            require(path.resolve().is_relative_to(root.resolve()),
+                    f"Inno Setup input escapes installation: {path}")
+            files[key] = digest(path)
+    return {"name": "Inno Setup (installer engine)", "files": files}
+
+
+def collect_inno_notices(inno, dest):
+    root = inno_installation(inno).parent
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink() and license_file(path.relative_to(root)):
+            require(path.resolve().is_relative_to(root.resolve()),
+                    f"Inno Setup notice escapes installation: {path}")
+            target = dest / path.relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+
+
+def snapshot(app, runner, root=ROOT, inno=None):
+    require(runner in RUNNERS, "Unknown release platform")
+    notices = app / "notices"
+    components = {}
+    labels = ("app",) if runner == "windows-2022" else ("app", "renderer")
+    for label in labels:
+        records = read(notices / f"{label}-dependencies.json")
+        require(isinstance(records, list) and records, f"Missing {label} dependency inventory")
+        for d in records:
+            name = d.get("name")
+            require(name and d.get("version") and d.get("url"), "Incomplete conda provenance")
+            key = f"conda:{label}:{name}"
+            require(key not in components, f"Duplicate component: {key}")
+            components[key] = d
+    components["source:cycles"] = {
+        "name": "Cycles/hdCycles", "revision": (root / "renderer/cycles-pin.txt").read_text().strip(),
+        "url": "https://github.com/blender/cycles", "patch_stack": "cycles+cycles_sdk"
+        if runner == "windows-2022" else "cycles"}
+    if runner == "windows-2022":
+        pins = read(root / "sdk/sources.json")
+        for key in ("openvdb", "openusd"):
+            components[f"source:{key}"] = dict(pins[key], name=key)
+        for name, d in vcpkg_components(notices / "vcpkg-status.txt").items():
+            components[f"vcpkg:{name}"] = d
+        lock = read(notices / "python-runtime-win64.json")
+        components["runtime:python"] = dict(lock["python"], name="CPython (Python Build Standalone)")
+        for name, d in lock["wheels"].items():
+            components[f"wheel:{name.casefold()}"] = dict(d, name=name)
+        runtime = read(notices / "sdk-runtime.json")["vc_runtime"]
+        components["runtime:vc14"] = {
+            "name": "Microsoft VC14 runtime", "package": runtime["package"],
+            "files": {name: {k: d[k] for k in ("sha256", "version")}
+                      for name, d in runtime["files"].items()}}
+        require(inno is not None, "Missing exact Inno Setup compiler")
+        components["tool:inno"] = inno_inventory(inno)
+
+    files = payload_inventory(app)
+    licenses = {name: value["sha256"] for name, value in files.items()
+                if "sha256" in value and license_file(PurePosixPath(name))}
+    require(licenses, "No observed license texts")
+    observed = {
+        "runner": runner, "inputs_sha256": canonical_digest(inputs(root)),
+        "components": components, "observed_license_files": licenses,
+        # File content hashes are retained separately as evidence. Rebuilding
+        # our own application need not invalidate a dependency review.
+        "payload_paths": sorted(name for name in files if not name.startswith("notices/")),
+    }
+    return {"schema": 2, "review": observed,
+            "inventory_sha256": canonical_digest(observed), "files": files}
+
+
+def load_policy(root=ROOT, raw=None):
+    path = root / POLICY
+    approved = os.environ.get("RC_APPROVAL", "") if raw is None else raw
+    require(HEX.fullmatch(approved or "") and path.is_file(),
+            "No reviewed schema-2 redistribution policy; see docs/rc-release.md")
+    require(digest(path) == approved, "Owner-approved policy SHA-256 differs")
+    policy = read(path)
+    require(policy.get("schema") == 2, "Legacy redistribution approval is not accepted")
+    url = urlparse(policy.get("review_url", ""))
+    require(url.scheme == "https" and bool(url.netloc), "Missing HTTPS owner review record")
+    require(policy.get("inputs_sha256") == canonical_digest(inputs(root)),
+            "Redistribution inputs changed; review new dependency pins/patches")
+    platforms = policy.get("platforms", {})
+    require(set(platforms) == set(RUNNERS), "Review must cover all three platforms")
+    for runner, entry in platforms.items():
+        require(HEX.fullmatch(entry.get("inventory_sha256", "")) and
+                isinstance(entry.get("decisions"), dict) and entry["decisions"],
+                f"Missing reviewed inventory/decisions: {runner}")
+    materials = policy.get("materials", {})
+    require(isinstance(materials, dict) and "README.md" in materials,
+            "Missing reviewed notices/relinking instructions")
+    for name, sha in materials.items():
+        material = root / MATERIALS / relative_path(name)
+        require(HEX.fullmatch(sha) and material.is_file() and not material.is_symlink()
+                and material.resolve().is_relative_to((root / MATERIALS).resolve())
+                and material.stat().st_size > 0 and digest(material) == sha,
+                f"Missing or changed reviewed material: {name}")
+    sources = policy.get("sources", {})
+    require(isinstance(sources, dict) and sources, "Missing reviewed source asset list")
+    for name, item in sources.items():
+        require(re.fullmatch(r"source-reviewed-[A-Za-z0-9_.-]+\.(?:zip|tar\.gz|tar\.xz|tar\.bz2)", name)
+                and HEX.fullmatch(item.get("sha256", "")), f"Invalid source asset: {name}")
+        url = urlparse(item.get("url", ""))
+        require(url.scheme == "https" and bool(url.netloc) and not url.username,
+                f"Source asset must use public HTTPS: {name}")
+    return policy
+
+
+def validate_inventory(record, runner, policy):
+    review = record["review"]
+    require(record.get("schema") == 2 and review["runner"] == runner
+            and review["inputs_sha256"] == policy["inputs_sha256"]
+            and record.get("inventory_sha256") == canonical_digest(review),
+            "Malformed or mixed redistribution inventory")
+    entry = policy["platforms"][runner]
+    require(entry["inventory_sha256"] == record["inventory_sha256"],
+            f"Unreviewed component/notice/payload change: {runner}")
+    decisions = entry["decisions"]
+    require(set(decisions) == set(review["components"]), "Review does not cover all candidate components")
+    cycle = f"source-cycles-{runner}.tar.gz"
+    mandatory = {"source:cycles"}
+    if runner != "windows-2022":
+        mandatory |= {k for k in review["components"]
+                      if k.rsplit(":", 1)[-1] in {"openvdb", "openusd", "qt6-main", "pyside6",
+                                                 "pyinstaller", "pyinstaller-hooks-contrib"}}
+    if runner == "windows-2022":
+        mandatory |= {"source:openvdb", "source:openusd", "runtime:python", "runtime:vc14", "tool:inno"}
+        mandatory |= {k for k in review["components"] if k.startswith("wheel:")}
+    require(mandatory <= set(review["components"]), "Missing required bundled components")
+    for key, decision in decisions.items():
+        disposition = decision.get("distribution")
+        require(disposition in ("bundled", "build-only", "system")
+                and isinstance(decision.get("reason"), str) and decision["reason"].strip(),
+                f"Missing distribution decision/reason: {key}")
+        require(key not in mandatory or disposition == "bundled", f"Required bundled component: {key}")
+        if disposition != "bundled":
+            continue
+        license_id = decision.get("license", "")
+        require(isinstance(license_id, str) and license_id.strip()
+                and license_id not in {"NOASSERTION", "NONE", "UNKNOWN"},
+                f"Missing reviewed license: {key}")
+        notice = decision.get("notice")
+        require(notice in policy["materials"], f"Missing reviewed license/notice: {key}")
+        sources = decision.get("sources", [])
+        require(isinstance(sources, list) and all(
+            s in policy["sources"] or (key == "source:cycles" and s == cycle) for s in sources),
+            f"Unknown corresponding-source asset: {key}")
+        qt = bool(re.search(r"(^|[:_-])(qt[56]?|pyside[26]?|shiboken[26]?)([:_-]|$)", key, re.I))
+        if "GPL" in license_id.upper() or qt:
+            require(sources, f"Missing corresponding source: {key}")
+        if qt or "LGPL" in license_id.upper():
+            require(decision.get("relinking") in policy["materials"],
+                    f"Missing reviewed replacement/relinking instructions: {key}")
+        if key == "source:cycles":
+            require(cycle in sources, "Cycles source must match the actual platform patch stack")
+    return decisions
+
+
+def spdx(record, decisions, candidate, root=ROOT):
+    runner = record["review"]["runner"]
+    packages = [{"name": "OptimizeVDB", "SPDXID": "SPDXRef-Product",
+                 "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                 "licenseConcluded": "GPL-3.0-or-later", "licenseDeclared": "GPL-3.0-or-later",
+                 "copyrightText": "NOASSERTION"}]
+    relations = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
+                  "relatedSpdxElement": "SPDXRef-Product"}]
+    extracted = []
+    for i, (key, d) in enumerate(sorted(decisions.items())):
+        if d["distribution"] != "bundled":
+            continue
+        c = record["review"]["components"][key]
+        ident = f"SPDXRef-Component-{i}"
+        # Use the reviewer-supplied SPDX expression, or a LicenseRef with
+        # the exact reviewed UTF-8 terms for custom/vendor licenses.
+        concluded = d.get("spdx")
+        if not concluded:
+            concluded = f"LicenseRef-Component-{i}"
+            extracted.append({"licenseId": concluded, "name": d["license"],
+                              "extractedText": (root / MATERIALS / relative_path(d["notice"])).read_text(encoding="utf-8")})
+        require(isinstance(concluded, str) and concluded.strip() and concluded not in {"NONE", "NOASSERTION"},
+                f"Invalid reviewed SPDX expression: {key}")
+        pkg = {"name": c["name"], "SPDXID": ident,
+               "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+               "licenseConcluded": concluded, "licenseDeclared": "NOASSERTION",
+               "copyrightText": "NOASSERTION",
+               "comment": f"{key}; reviewed terms: {d['license']}; notice: {d['notice']}"}
+        version = c.get("version") or c.get("revision") or c.get("sha")
+        if version:
+            pkg["versionInfo"] = str(version)
+        packages.append(pkg)
+        relations.append({"spdxElementId": "SPDXRef-Product", "relationshipType": "CONTAINS",
+                          "relatedSpdxElement": ident})
+    return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
+            "name": f"OptimizeVDB-{runner}",
+            "documentNamespace": f"https://github.com/zkamiyama/OptimizeVDB/spdx/{candidate}/{runner}",
+            "creationInfo": {"created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                             "creators": ["Tool: OptimizeVDB release_compliance"]},
+            "packages": packages, "relationships": relations,
+            "hasExtractedLicensingInfos": extracted}
+
+
+def prepare(app, runner, prefixes, inno=None, release=False, root=ROOT):
+    notices = app / "notices"
+    for name in ("LICENSE", "LICENSING.md"):
+        shutil.copy2(root / name, notices / name)
+    for label, prefix in prefixes:
+        collect_conda_notices(prefix, notices / "conda-licenses", label)
+    if runner == "windows-2022":
+        require(inno is not None, "Missing exact Inno Setup compiler")
+        collect_inno_notices(inno, notices / "inno-licenses")
+    record = snapshot(app, runner, root, inno)
+    write(root / "dist/release-inventory.json", record)
+    # Development review artifacts contain metadata and license texts only,
+    # not executable payloads, import libraries or a development SDK.
+    with zipfile.ZipFile(root / "dist/observed-notices.zip", "w",
+                         compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(record["review"]["observed_license_files"]):
+            archive.write(app / relative_path(name), name)
+    if release:
+        policy = load_policy(root)
+        decisions = validate_inventory(record, runner, policy)
+        for name in sorted(policy["materials"]):
+            target = notices / "reviewed" / relative_path(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / MATERIALS / relative_path(name), target)
+        candidate = git(root, "rev-parse", "HEAD").strip()
+        write(notices / "SBOM.spdx.json", spdx(record, decisions, candidate, root))
+        shutil.copy2(root / POLICY, notices / "reviewed-policy.json")
+    return record
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8")
+
+
+def archive_tracked(archive, checkout, prefix, trees):
+    # Git index includes the exact staged upstream patches. Never include a
+    # build directory, a .git database, the xwin sysroot or untracked files.
+    subprocess.run(["git", "diff", "--quiet", "--"], cwd=checkout, check=True)
+    trees[prefix] = {"head": git(checkout, "rev-parse", "HEAD").strip(),
+                     "tree": git(checkout, "write-tree").strip()}
+    for line in git(checkout, "ls-files", "--stage", "-z").split("\0"):
+        if not line:
+            continue
+        meta, name = line.split("\t", 1)
+        mode, sha, stage = meta.split()
+        require(stage == "0", "Unmerged corresponding source")
+        path = checkout / relative_path(name)
+        arcname = prefix + "/" + name
+        if mode == "160000":
+            require(path.is_dir() and git(path, "rev-parse", "HEAD").strip() == sha,
+                    f"Uninitialized or mismatched submodule: {name}")
+            archive_tracked(archive, path, arcname, trees)
+        else:
+            require(mode in ("100644", "100755", "120000") and (path.is_file() or path.is_symlink()),
+                    f"Missing tracked source: {name}")
+            archive.add(path, arcname=arcname, recursive=False)
+
+
+def cycles_source(runner, output, root=ROOT):
+    require(runner in RUNNERS, "Unknown source platform")
+    checkout = root / "build/cycles-src"
+    pin = (root / "renderer/cycles-pin.txt").read_text().strip()
+    require(git(checkout, "rev-parse", "HEAD").strip() == pin, "Cycles source pin mismatch")
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / f"source-cycles-{runner}.tar.gz"
+    trees = {}
+    with tarfile.open(path, "w:gz", compresslevel=3) as archive:
+        archive_tracked(archive, checkout, "cycles", trees)
+        # renderer/build.py copies these project-owned inputs into the
+        # upstream tree after patching. Include their actual compiled copies.
+        for original, copied in (
+                ("sdk/toolchains/cpu-baseline.cmake", "optimizevdb-cpu-baseline.cmake"),
+                ("renderer/worker.cpp", "src/app/optimizevdb_render_worker.cpp"),
+                ("packaging/windows-utf8.manifest", "src/app/optimizevdb-windows.manifest"),
+                ("renderer/usd_abi_probe.cpp", "src/app/optimizevdb_usd_abi_probe.cpp")):
+            source = checkout / copied
+            require(source.is_file() and digest(source) == digest(root / original),
+                    f"Generated Cycles source differs: {copied}")
+            archive.add(source, arcname="cycles/" + copied, recursive=False)
+    require(trees and path.stat().st_size > 0, "Empty corresponding Cycles source")
+    record = {"runner": runner, "sha": git(root, "rev-parse", "HEAD").strip(),
+              "inputs_sha256": canonical_digest(inputs(root)), "trees": trees,
+              "archive_sha256": digest(path)}
+    if runner == "windows-2022":
+        cross = root / "build/cross-windows/cross-manifest.json"
+        require(read(cross)["producer_sha"] == record["sha"], "Mixed cross source/producer revisions")
+        record["cross_manifest_sha256"] = digest(cross)
+    write(output / f"source-cycles-{runner}.json", record)
+
+
+def verify_cycles(runner, directory, candidate, policy, cross=None):
+    path = directory / f"source-cycles-{runner}.tar.gz"
+    record = read(directory / f"source-cycles-{runner}.json")
+    require(record.get("runner") == runner and record.get("sha") == candidate
+            and record.get("inputs_sha256") == policy["inputs_sha256"]
+            and record.get("trees") and path.is_file()
+            and record.get("archive_sha256") == digest(path),
+            "Missing or mismatched corresponding Cycles source")
+    if runner == "windows-2022":
+        expected = digest(cross) if isinstance(cross, Path) else cross
+        require(expected and record.get("cross_manifest_sha256") == expected,
+                "Windows corresponding source does not match the actual cross artifact")
+
+
+def verify_sources(policy, directory):
+    require(directory.is_dir() and {p.name for p in directory.iterdir()} == set(policy["sources"]),
+            "Missing or unexpected reviewed corresponding-source assets")
+    for name, item in policy["sources"].items():
+        path = directory / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0
+                and digest(path) == item["sha256"],
+                f"Reviewed source hash mismatch: {name}")
+
+
+def download_sources(policy, directory):
+    directory.mkdir(parents=True, exist_ok=False)
+    for name, item in sorted(policy["sources"].items()):
+        path = directory / name
+        with urllib.request.urlopen(item["url"], timeout=120) as response, path.open("wb") as out:
+            require(urlparse(response.geturl()).scheme == "https", "Source download left HTTPS")
+            shutil.copyfileobj(response, out)
+        require(path.stat().st_size > 0 and digest(path) == item["sha256"],
+                f"Reviewed source hash mismatch: {name}")
+        require(zipfile.is_zipfile(path) or tarfile.is_tarfile(path),
+                f"Reviewed corresponding source is not an archive: {name}")
+    verify_sources(policy, directory)
+
+
+def draft(inventories, root=ROOT):
+    """Produce an explicitly unapproved review worksheet, never an approval."""
+    expected = canonical_digest(inputs(root))
+    platforms = {}
+    for path in inventories:
+        record = read(path)
+        review = record["review"]
+        runner = review["runner"]
+        require(runner in RUNNERS and runner not in platforms
+                and review["inputs_sha256"] == expected
+                and record["inventory_sha256"] == canonical_digest(review),
+                "Mixed, stale or invalid candidate inventories")
+        decisions = {}
+        for key, value in sorted(review["components"].items()):
+            decisions[key] = {"distribution": None, "reason": "",
+                              "license": value.get("license") or "",
+                              "spdx": "", "notice": "", "sources": [], "relinking": ""}
+        platforms[runner] = {"inventory_sha256": record["inventory_sha256"], "decisions": decisions}
+    require(set(platforms) == set(RUNNERS), "Supply one inventory for each target platform")
+    return {"schema": 2, "review_url": "", "inputs_sha256": expected,
+            "platforms": platforms, "materials": {}, "sources": {}}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("inputs", "sources", "cycles", "draft"))
+    parser.add_argument("--inventory", type=Path, action="append", default=[])
+    parser.add_argument("--runner", choices=RUNNERS)
+    parser.add_argument("--directory", type=Path, default=ROOT / "rc-reviewed-sources")
+    args = parser.parse_args()
+    if args.mode == "inputs":
+        print(json.dumps({"inputs": inputs(), "inputs_sha256": canonical_digest(inputs())}, indent=2))
+    elif args.mode == "sources":
+        download_sources(load_policy(), args.directory)
+    elif args.mode == "draft":
+        print(json.dumps(draft(args.inventory), indent=2, sort_keys=True))
+    else:
+        cycles_source(args.runner, args.directory)
+
+
+if __name__ == "__main__":
+    main()

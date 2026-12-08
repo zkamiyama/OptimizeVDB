@@ -1,0 +1,21 @@
+diff --git a/portfile.cmake b/portfile.cmake
+index 513e746a57bc8ba7a0c5f4d120c6077e88c4610a..ad5273caf0290bed33e62a1e64db815346b5f616 100644
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -30,6 +30,16 @@
+ )
+ 
+ file(REMOVE_RECURSE "${SOURCE_PATH}/ext")
++if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_HOST_IS_WINDOWS)
++    # CPack's MSVC redistributable auto-discovery queries the Windows registry
++    # on the Linux host. OptimizeVDB owns deployment of the pinned xwin CRT.
++    # Keep CPack and all library install rules; guard only this native lookup.
++    vcpkg_replace_string("${SOURCE_PATH}/src/cmake/packaging.cmake"
++        [=[    include (InstallRequiredSystemLibraries)]=]
++        [=[    if (NOT CMAKE_CROSSCOMPILING)
++        include (InstallRequiredSystemLibraries)
++    endif ()]=])
++endif()
+ 
+ file(REMOVE
+     "${SOURCE_PATH}/src/cmake/modules/FindFFmpeg.cmake"

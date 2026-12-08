@@ -1,0 +1,49 @@
+diff --git a/src/hydra/field.cpp b/src/hydra/field.cpp
+index 1310e25633514ee0a535888132418e6b363eb06f..85894b9e1a669a759f0e3b3f53d9b90538f26209 100644
+--- a/src/hydra/field.cpp
++++ b/src/hydra/field.cpp
+@@ -11,6 +11,12 @@
+ #ifdef WITH_OPENVDB
+ #  include "hydra/session.h"
+ #  include "scene/image_vdb.h"
++#  ifdef _WIN32
++#    include <openvdb/io/Stream.h>
++#    include <filesystem>
++#    include <fstream>
++#    include <algorithm>
++#  endif
+ #  include "scene/scene.h"
+ #endif
+ 
+@@ -29,6 +35,23 @@
+     /* Disable delay loading and file copying, this has poor performance on network drives. */
+     const bool delay_load = false;
+     try {
++#ifdef _WIN32
++      if (std::any_of(filePath.begin(), filePath.end(), [](unsigned char c) { return c >= 128; })) {
++        std::ifstream input(std::filesystem::u8path(filePath), std::ios::binary);
++        if (!input) {
++          throw openvdb::IoError("Cannot open Unicode VDB path");
++        }
++        openvdb::io::Stream stream(input, false);
++        const auto grids = stream.getGrids();
++        for (const auto &candidate : *grids) {
++          if (candidate->getName() == gridName) {
++            grid = candidate;
++            break;
++          }
++        }
++        return;
++      }
++#endif
+       openvdb::io::File file(filePath);
+ #  ifdef OPENVDB_USE_DELAYED_LOADING
+       file.setCopyMaxBytes(0);
+@@ -86,6 +109,7 @@
+       }
+ 
+       if (!fieldName.IsEmpty()) {
++        ++static_cast<HdCyclesSession *>(renderParam)->ovdbFieldLoads;
+         unique_ptr<ImageLoader> loader = make_unique<HdCyclesVolumeLoader>(filename,
+                                                                            fieldName.GetString());
+ 
