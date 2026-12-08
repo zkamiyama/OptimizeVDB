@@ -1,48 +1,38 @@
-# RC release automation
+# RC release automation (schema 2)
 
-The official RC workflow is .github/workflows/release-rc.yml. It produces a GitHub **Pre-release**, never a stable or Latest release. It does not merge a branch or move an existing tag. Ordinary CI never uploads executable payloads.
+The official RC workflow is `.github/workflows/release-rc.yml`. It creates a GitHub **Pre-release**, never a stable or Latest release. It does not merge branches or move tags. All builds remain CPU-only. Windows C++ compilation remains Linux-only; the Windows runner executes and packages the exact cross-built artifacts.
 
-## Before triggering
+## First review and dependency updates
 
-1. Review all bundled binaries and the exact per-platform app/renderer dependency lock files from the Development installer smoke report artifacts. Resolve license compatibility, third-party notices and applicable corresponding-source obligations, including Qt/PyInstaller/Cycles/OpenUSD/OpenVDB and their transitive dependencies. The existing GPL-3.0-or-later project policy is unchanged. The workflow checks an owner attestation; it cannot decide legal compliance.
-2. Commit the reviewed materials under packaging/rc-compliance/v0.1.0-rc.1/ (adjust the tag). Include a nonempty README.md describing the approved versions, license texts/notices and how each corresponding source/relinking obligation is satisfied. Include any required distribution files in the directory. Source links alone may be insufficient; supply required source materials before approval. There is intentionally no placeholder approval in the repository.
-3. In repository Settings > Secrets and variables > Actions > Variables, create or update RC_APPROVAL with JSON of this shape (replace every illustrative value):
+1. Run Development installer smoke on the exact candidate. Download `package-report-ubuntu-24.04`, `package-report-macos-15` and `windows-cross-qualification-attempt-N`. Each includes `dist/release-inventory.json`, `dist/observed-notices.zip`, and package/proof metadata. These are review evidence, not a declaration of compliance. Do not publish or approve an installer from them.
+2. Inspect the candidate components and actual staged file names/hashes. Candidate conda lists intentionally include build/test-only packages: classify every entry as bundled, build-only, or system with a reason. Account for statically linked libraries, Python Build Standalone's embedded libraries and wheel contents, PyInstaller's embedded modules/bootloader, Qt plugins, all target vcpkg ports and Inno's installer engine. Check actual notices, licensing compatibility, the Microsoft redistributable list, and the precise versions, build recipes and patches. The policy is an exact reviewed dependency/notice/payload-layout allowlist, not a general license-name allowlist.
+3. Generate an unapproved worksheet:
    
-   {
-     "tag": "v0.1.0-rc.1",
-     "sha": "<40-character approved candidate commit SHA>",
-     "review_url": "https://github.com/zkamiyama/OptimizeVDB/issues/<review-record>",
-     "locks": {
-       "ubuntu-24.04": {"app": "<SHA-256 of pixi.lock>", "renderer": "<SHA-256 of renderer-pixi.lock>"},
-       "windows-2022": {"app": "<SHA-256 of pixi.lock>", "renderer": "<SHA-256 of renderer-pixi.lock>", "python_runtime": "<SHA-256 of packaging/python-runtime-win64.json>"},
-       "macos-15": {"app": "<SHA-256 of pixi.lock>", "renderer": "<SHA-256 of renderer-pixi.lock>"}
-     }
-   }
+       python -m scripts.release_compliance draft --inventory linux/release-inventory.json --inventory windows/release-inventory.json --inventory mac/release-inventory.json > policy.draft.json
+   
+   Supply the actual downloaded paths. It refuses mixed inputs and does not create an approval.
+4. Complete the worksheet and commit it as `packaging/rc-compliance/policy.json` after review. For each component, set:
+   - `distribution`: bundled, build-only, or system; `reason`: a nonempty review explanation.
+   - For bundled components: `license` (reviewed terms), optional `spdx` (valid SPDX expression; otherwise a LicenseRef with reviewed UTF-8 license text), `notice` (relative reviewed notice file).
+   - `sources`: exact names of required corresponding-source archives. GPL/LGPL/Qt decisions require source; Qt/LGPL additionally require `relinking` naming a reviewed instruction file. Cycles must name `source-cycles-<runner>.tar.gz` for its own platform.
+   - Do not classify a bundled component as system/build-only just to pass a gate. The automated inventory cannot prove every binary-to-package relationship or make legal conclusions. For complex bundled distributions, document embedded subcomponents and their exact source/notice obligations in the review.
+5. Put reviewed UTF-8 notices and redistribution/replacement/relinking instructions under `packaging/rc-compliance/materials/`; include a nonempty `README.md` describing review scope, exact provenance, how to obtain/build/install corresponding source and how recipients may replace libraries. Map every filename to its SHA-256 under policy `materials`. Only listed materials are installed/published. Include license and attribution notices for all bundled components. Qt/PySide source and actual conda build recipes/patches must be reviewed, not guessed from the upstream version. Confirm that third-party licenses permit the chosen distribution model. Microsoft SDK development files must never be in the materials or source archives.
+6. Under `sources`, map each approved external source asset name (e.g. `source-reviewed-qt-6.x.tar.xz`) to `{"url":"https://...","sha256":"..."}`. Supply actual, complete corresponding-source archives, including build/relinking materials as necessary, not just a homepage or a binary wheel. Use public HTTPS immutable/pinned assets and verify completeness and license before approval. If an archive exceeds GitHub's individual asset limit, split the reviewed materials into suitable independent archives before approval. Project source and the three actual patched Cycles trees are collected automatically. Other required sources (including conda/vcpkg recipes and patches, LGPL relinking objects if required) must be pinned in the review. No proprietary development SDK is fetched or archived for distribution.
+7. Record an HTTPS owner review URL in `review_url`. Set repository Settings > Secrets and variables > Actions > Variables:
+   - `RC_APPROVAL` = SHA-256 of the reviewed **policy.json file bytes**, not the legacy JSON/tag record.
+   - `WINDOWS_SDK_ACCEPT_LICENSE=true` only after reviewing the pinned Microsoft SDK's use terms.
+   - `SDK_CACHE_APPROVED=true` only after reviewing runtime artifact transfer. These explicit approvals remain required on RC tags (development-only fallbacks do not apply).
 
-   Use the resolved lock files preserved in each platform's package-report artifact. The final build must resolve exactly the reviewed lock bytes, otherwise it cannot upload an installer. An approval is valid only for its exact tag and SHA.
+There is intentionally no approved policy committed by default. Do not put placeholder hashes or pretend an approval exists. The owner approval is reusable across RC versions and source commits while dependency inputs, review policy, component provenance, observed notice bytes and staged file layout are unchanged. Changed inputs, packages, licenses, Inno engine/VC runtime, or file layout cause rejection and require updated evidence and review. Build/file hashes are separately bound to each release candidate, so rebuilding first-party code alone need not trigger another dependency review. Full Pixi locks are conservatively fingerprinted; changes anywhere in them require review.
 
-## Start a release
+## Release
 
-After the workflow exists on the default branch, open Actions > RC release > Run workflow, choose the branch or tag that resolves to the approved SHA and enter the tag. Before merging the workflow to main, an authorized maintainer can trigger the same workflow on the development revision by explicitly pushing its RC tag:
+After the workflow is on the default branch, use Actions > RC release > Run workflow at the intended candidate revision, or push its matching `vX.Y.Z-rc.N` tag. Do not push a release tag before approval. The version is read from pixi.toml. The workflow validates the checkout/tag, policy and source archives before packaging. It runs ordinary core and renderer gates on Linux/macOS and cross target proof on Windows, rebuilds the Windows RC without reusing a prior native cache, verifies actual target installation/renderer smoke, verifies the inventory against the reviewed policy, stages reviewed notices and SPDX SBOM, and only collects approved installers. The Windows source archive is generated on the Linux cross builder and bound to that exact cross artifact (Windows has an additional Cycles SDK patch). Each source archive includes tracked patched source, submodules, and the actual copied renderer build inputs; it excludes untracked build trees and Microsoft SDKs.
 
-    git tag v0.1.0-rc.1 <approved SHA>
-    git push origin v0.1.0-rc.1
-
-Do not push a tag until the review materials and RC_APPROVAL are ready. An existing tag must resolve to the approved commit. A tag-triggered failure can leave the tag but never publishes a release. The workflow refuses to overwrite an existing release or tag. If an upload fails and leaves a draft, inspect it before deleting the draft and starting a new workflow run; never replace published assets silently.
-
-## Pipeline
-
-- Exact SHA/tag and redistribution approval preflight.
-- Run normal CI and Standalone Cycles CPU proof using the existing reusable workflows, each on Windows x64, Ubuntu 24.04 x64 and macOS ARM64.
-- Build and smoke-test all three native installers using the existing package workflow; reuse the built workers for the real CPU render gate. Verify the actual tested installer SHA-256 and the approved per-runner lock hashes before collecting artifacts.
-- The publish job depends on every gate. Only that job receives contents: write. Download all three same-run artifact sets, verify the candidate, names, sizes and hashes, generate SHA256SUMS.txt, create a draft, verify every uploaded asset's server-side SHA-256 and publish the prerelease.
+Publish revalidates all candidate/platform/policy manifests, installer SHA-256, actual evidence, corresponding-source hashes, and material hashes, adds the reviewed sources and SHA256SUMS.txt, creates a draft and verifies uploaded asset digests before publishing. An existing release/tag is never overwritten or moved. An upload failure may leave a draft: inspect it, then remove only the failed draft if necessary before retrying.
 
 ## Assets and limitations
 
-OptimizeVDB-0.1.0-rc.1-win64-setup.exe, OptimizeVDB-0.1.0-rc.1-amd64.deb, OptimizeVDB-0.1.0-rc.1-arm64.pkg, per-OS build evidence and manifests, SHA256SUMS.txt, the exact project source archive, patched Cycles source tree and approved redistribution materials. Debian package version uses 0.1.0~rc.1 so final 0.1.0 sorts higher. macOS bundle and receipt retain the numeric base version; RC identity is explicit in the filename and release. This remains unsigned, not notarized, CPU-only, and not certified on production VDBs/DCC versions or physical GPUs. macOS validates the extracted pkg payload, not a full clean-machine Installer session.
+Three installers, per-platform SPDX 2.3 SBOMs and build evidence (full staged payload hashes, source provenance, notices and dependency inventories), redistribution-notices.zip, exact OptimizeVDB source, each actual patched Cycles source tree and source record, approved external corresponding-source archives, and SHA256SUMS.txt. The installers themselves include reviewed notices and replacement/relinking instructions. The SBOM identifies the reviewed bundled components; the automated candidate inventory is conservative, not a forensic package-to-file attribution proof. The policy cannot decide legal compliance. No GPU, signed/notarized, stable production VDB/DCC, or clean-machine macOS Installer certification is implied. A passing CI is not a legal opinion or stable-release signoff.
 
-Keep the owner review, locks and source materials with every release. A passing CI is not legal clearance or a stable-release signoff.
-
-Windows RC now additionally requires review of the exact standalone CPython archive and wheel hashes in packaging/python-runtime-win64.json, their licenses, Inno Setup, and the private runtime inventory. The old two-lock Windows approval is deliberately rejected. No release is triggered by this migration.
-
-The Windows source SDK cross migration changes the Windows dependency review from the previous Pixi native locks. The RC workflow deliberately fails closed at the Windows cross gate until the cross SDK provenance, source/relinking and new approval schema are reviewed. Do not attempt an RC with the legacy approval or bypass the target-side proof.
+Do not bypass any gate to make an RC pass.

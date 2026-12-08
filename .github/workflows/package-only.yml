@@ -117,6 +117,8 @@ jobs:
           path: |
             render-smoke.json
             dist/package-report.json
+            dist/release-inventory.json
+            dist/observed-notices.zip
             dist/OptimizeVDB/notices/*.json
             dist/OptimizeVDB/notices/*lock
             build/qualified-native/native-bundle.json

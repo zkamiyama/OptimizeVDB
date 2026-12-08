@@ -19,7 +19,7 @@ concurrency:
 jobs:
   preflight:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     outputs:
       tag: ${{ steps.candidate.outputs.tag }}
       sha: ${{ steps.candidate.outputs.sha }}
@@ -40,6 +40,17 @@ jobs:
           sha=$(git rev-parse HEAD)
           python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$sha"
           printf 'tag=%s\nsha=%s\n' "$RC_TAG" "$sha" >> "$GITHUB_OUTPUT"
+      - name: Fetch and verify reviewed corresponding-source archives
+        env:
+          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+        run: python -m scripts.release_compliance sources --directory rc-reviewed-sources
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc-reviewed-sources
+          path: rc-reviewed-sources/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
   core:
     needs: preflight
     uses: ./.github/workflows/ci.yml
@@ -75,6 +86,10 @@ jobs:
           pattern: rc-package-*
           path: rc-download
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc-reviewed-sources
+          path: rc-reviewed-sources
       - name: Verify all assets and prepare checksums
         run: python -m scripts.rc_release assemble --tag "$RC_TAG" --sha "$CANDIDATE_SHA"
       - name: Create draft, verify every uploaded asset, then publish prerelease

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 from scripts.package_environment import clean_runtime_env
 from optimizevdb.sdk_runtime import library_dirs, plugin_dirs, worker_root
@@ -18,7 +19,7 @@ from optimizevdb.sdk_runtime import library_dirs, plugin_dirs, worker_root
 ROOT=Path(__file__).resolve().parents[1]
 DIST=ROOT/"dist"
 SUFFIX=".exe" if os.name=="nt" else ""
-VERSION="0.1.0"
+VERSION=tomllib.loads((ROOT/"pixi.toml").read_text(encoding="utf-8"))["workspace"]["version"]
 MAC=sys.platform=="darwin"
 
 def run(*args,env=None,cwd=ROOT,capture=False):
@@ -109,17 +110,21 @@ def mac_package(app, *, release_version=VERSION):
             "--version",VERSION,"--install-location","/",output)
     return output
 
-def windows_package(app, *, release_version=VERSION, portable=True):
+def inno_compiler():
+    iscc=shutil.which("ISCC.exe")
+    if not iscc:
+        candidates=[Path(os.environ.get("ProgramFiles(x86)",r"C:\Program Files (x86)"))/"Inno Setup 6/ISCC.exe",
+                    Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"Inno Setup 7/ISCC.exe"]
+        iscc=next((str(x) for x in candidates if x.is_file()),None)
+    if not iscc:
+        raise RuntimeError("Install Inno Setup 6 or 7 (ISCC.exe)")
+    return Path(iscc).resolve()
+
+
+def windows_package(app, *, release_version=VERSION, portable=True, iscc=None):
     output=DIST/f"OptimizeVDB-{release_version}-win64-setup.exe"
     if portable:
-        iscc=shutil.which("ISCC.exe")
-        if not iscc:
-            candidates=[Path(os.environ.get("ProgramFiles(x86)",r"C:\Program Files (x86)"))/"Inno Setup 6/ISCC.exe",
-                        Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"Inno Setup 7/ISCC.exe"]
-            iscc=next((str(x) for x in candidates if x.is_file()),None)
-        if not iscc:
-            raise RuntimeError("Install Inno Setup 6 or 7 (ISCC.exe)")
-        run(iscc,f"/DStageDir={app.resolve()}",f"/DProductVersion={release_version}",
+        run(iscc or inno_compiler(),f"/DStageDir={app.resolve()}",f"/DProductVersion={release_version}",
             f"/O{output.parent.resolve()}",f"/F{output.stem}",ROOT/"packaging/windows.iss")
         if not output.is_file():
             raise RuntimeError("Inno Setup did not produce the installer")
@@ -294,11 +299,11 @@ def main():
     portable=os.name=="nt" and not a.legacy_windows
     if portable and not a.launchers:
         p.error("Windows packaging consumes prebuilt launchers; --launchers is required")
-    if a.rc_tag and os.name=="nt":
-        p.error("Windows cross-SDK RC requires the updated redistribution review before release")
+    if a.rc_tag and (not a.installer_smoke or (os.name=="nt" and not a.sdk_runtime)):
+        p.error("RC requires actual installer smoke and the qualified Windows cross SDK")
     if a.sdk_runtime:
-        if os.name!="nt" or a.rc_tag:
-            p.error("SDK proof is Windows development-only until the release dependency review is updated")
+        if os.name!="nt":
+            p.error("SDK runtime is Windows-only")
         expected=(ROOT/"build/sdk/runtime").resolve()
         if a.sdk_runtime.resolve()!=expected:
             p.error("SDK runtime must be the verified build/sdk/runtime tree")
@@ -318,6 +323,8 @@ def main():
     release_version=VERSION
     if a.rc_tag:
         from scripts.rc_release import validate_tag
+        from scripts.release_compliance import load_policy
+        load_policy()
         release_version=validate_tag(a.rc_tag, VERSION)
     if a.resolve_linux_build_deps and not sys.platform.startswith("linux"):
         p.error("--resolve-linux-build-deps requires Linux")
@@ -325,12 +332,24 @@ def main():
               a.sdk_runtime.resolve() if a.sdk_runtime else None,portable=portable,
               native_bundle=a.native_bundle.resolve() if a.native_bundle else None,
               launchers=a.launchers.resolve() if a.launchers else None)
+    # Collect actual staged bytes and third-party notices before creating an
+    # installer. Legacy Windows remains development-only and is not reviewed.
+    from scripts import release_compliance as compliance
+    runner="windows-2022" if os.name=="nt" else ("macos-15" if MAC else "ubuntu-24.04")
+    iscc=inno_compiler() if portable else None
+    prefixes=[("app",Path(sys.prefix))]
+    if os.name!="nt":
+        prefixes.append(("renderer",a.renderer_prefix.resolve()))
+    if not sys.platform.startswith("linux"):
+        smoke(app)
+    inventory=None
+    if not a.legacy_windows:
+        inventory=compliance.prepare(app,runner,prefixes,inno=iscc,release=bool(a.rc_tag))
     if sys.platform.startswith("linux"):
         installer=linux_package(app,resolve_build_deps=a.resolve_linux_build_deps,release_version=release_version)
         smoke(app)
     else:
-        smoke(app)
-        installer=windows_package(app,release_version=release_version,portable=portable) if os.name=="nt" else mac_package(app,release_version=release_version)
+        installer=windows_package(app,release_version=release_version,portable=portable,iscc=iscc) if os.name=="nt" else mac_package(app,release_version=release_version)
     if a.installer_smoke:
         smoke_installer(installer,portable=portable)
     report={"installer":installer.name,"bytes":installer.stat().st_size,
@@ -340,6 +359,9 @@ def main():
             "runtime_provider":"source-sdk" if a.sdk_runtime else ("qualified-bundle" if a.native_bundle else "legacy-pixi"),
             "installer_provider":"inno" if portable else ("nsis" if os.name=="nt" else ("pkgbuild" if MAC else "deb")),
             "python_runtime":"standalone" if portable else "pyinstaller"}
+    if inventory is not None:
+        report["inventory_sha256"]=inventory["inventory_sha256"]
+        report["inventory_file_sha256"]=digest(DIST/"release-inventory.json")
     if sys.platform.startswith("linux"):
         report["deb_depends"]=run("dpkg-deb","-f",installer,"Depends",capture=True).stdout.strip()
         report["installer_smoke_environment"]="ubuntu:24.04 (APT, clean container)" if a.installer_smoke else None

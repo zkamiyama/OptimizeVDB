@@ -223,6 +223,6 @@ def stage_native(app,renderer_dir,renderer_prefix,sdk_runtime=None):
             records=[]
             for p in sorted(meta.glob("*.json")):
                 d=json.loads(p.read_text(encoding="utf-8"))
-                records.append({k:d.get(k) for k in ("name","version","build","license","url")})
+                records.append({k:d.get(k) for k in ("name","version","build","license","url","sha256","md5")})
             (notices/f"{label}-dependencies.json").write_text(json.dumps(records,indent=2),encoding="utf-8")
     return app
