@@ -1,5 +1,7 @@
 """Test the common Git patch path without network or proprietary SDK inputs."""
 import json
+import os
+import stat
 import subprocess
 
 import pytest
@@ -98,9 +100,48 @@ def test_overlay_rejects_stale_port_tree_and_keeps_registry_clean(tmp_path, monk
     assert not (overlay / "example/.git").exists()
     assert not git(registry, "status", "--porcelain")
     assert file.read_bytes() == b"before\nold\nafter\n"
+
+    # Also rebuild an already-generated overlay, including a leftover Git
+    # object from an interrupted attempt. Never modify the upstream registry.
+    stale_git = repository(overlay / "example/.git-fixture")
+    (stale_git / "tracked.txt").write_bytes(b"old")
+    commit(stale_git)
+    (overlay / "example" / "stale.txt").write_bytes(b"stale")
+    assert patches.prepare_ports(tmp_path / "work", registry) == overlay
+    assert (overlay / "example/portfile.cmake").read_bytes() == b"before\nnew\nafter\n"
+    assert not (overlay / "example/.git").exists()
+    assert not (overlay / "example/.git-fixture").exists()
+    assert not (overlay / "example/stale.txt").exists()
+    assert not git(registry, "status", "--porcelain")
+
     file.write_text("before\nupstream version 2\nafter\n", encoding="utf-8", newline="\n")
     newer = commit(registry)
     monkeypatch.setattr(patches, "registry_baseline", lambda: newer)
     with pytest.raises(RuntimeError, match="changed at the selected baseline"):
         patches.prepare_ports(tmp_path / "work", registry)
     assert (overlay / "example/portfile.cmake").read_bytes() == b"before\nnew\nafter\n"
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only deletion semantics")
+def test_remove_generated_readonly_git_object(tmp_path):
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    obj = generated / "object"
+    obj.write_bytes(b"fixture")
+    obj.chmod(stat.S_IREAD)
+    assert obj.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    with pytest.raises(PermissionError):
+        obj.unlink()
+    patches.remove_generated_tree(generated)
+    assert not generated.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only deletion semantics")
+def test_readonly_retry_does_not_hide_other_access_denied(tmp_path):
+    writable = tmp_path / "writable"
+    writable.write_bytes(b"must not modify")
+    error = PermissionError(13, "simulated access denied", str(writable), 5)
+    with pytest.raises(PermissionError) as caught:
+        patches._retry_readonly_unlink(os.unlink, str(writable), error)
+    assert caught.value is error
+    assert writable.read_bytes() == b"must not modify"
+    assert not writable.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY

@@ -8,9 +8,11 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -96,6 +98,28 @@ def verify_port_tree(registry, baseline, name, expected):
     return actual
 
 
+def _retry_readonly_unlink(function, path, error):
+    """Clear only Windows' read-only attribute on a generated regular file."""
+    if function is not os.unlink or not isinstance(error, PermissionError) or getattr(error, "winerror", None) != 5:
+        raise error
+    info = os.lstat(path)
+    attributes = info.st_file_attributes
+    if (not stat.S_ISREG(info.st_mode)
+            or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not attributes & stat.FILE_ATTRIBUTE_READONLY):
+        raise error
+    os.chmod(path, info.st_mode | stat.S_IWRITE)
+    function(path)  # A second failure (e.g. an open handle or ACL) must propagate.
+
+
+def remove_generated_tree(path):
+    """Delete only caller-owned generated port trees, never a source checkout."""
+    if os.name == "nt":
+        shutil.rmtree(path, onexc=_retry_readonly_unlink)
+    else:
+        shutil.rmtree(path)
+
+
 def prepare_ports(root, registry):
     baseline = registry_baseline()
     ports = load_manifest()["ports"]
@@ -107,7 +131,7 @@ def prepare_ports(root, registry):
         verify_port_tree(registry, baseline, name, port["tree"])
     overlay = root / "cross-ports"
     if overlay.exists():
-        shutil.rmtree(overlay)
+        remove_generated_tree(overlay)
     overlay.mkdir(parents=True)
     for name, port in ports.items():
         dest = overlay / name
@@ -122,7 +146,7 @@ def prepare_ports(root, registry):
         git(dest, "add", "-f", "-A")
         for patch in port["patches"]:
             apply_patch(dest, PATCH_ROOT / patch)
-        shutil.rmtree(dest / ".git")
+        remove_generated_tree(dest / ".git")
         if not (dest / "vcpkg.json").is_file():
             raise RuntimeError(f"Invalid patched port: {name}")
     return overlay
