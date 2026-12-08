@@ -1,19 +1,21 @@
 name: RC release
 on:
   push:
+    branches: [main]
     tags: ['v*-rc.*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'RC tag matching the selected source version, e.g. v0.1.0-rc.1'
-        required: true
+        description: 'Optional exact RC tag; omit to select the next RC from pixi.toml and existing tags'
+        required: false
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: rc-release-${{ inputs.tag || github.ref_name }}
+  # Serialize automatic numbering, manual dispatch and tag-triggered releases.
+  group: rc-release
   cancel-in-progress: false
 
 jobs:
@@ -23,6 +25,7 @@ jobs:
     outputs:
       tag: ${{ steps.candidate.outputs.tag }}
       sha: ${{ steps.candidate.outputs.sha }}
+      ready: ${{ steps.candidate.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,17 +37,47 @@ jobs:
         id: candidate
         shell: bash
         env:
-          RC_TAG: ${{ inputs.tag || github.ref_name }}
+          RC_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
           RC_APPROVAL: ${{ vars.RC_APPROVAL }}
+          WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE }}
+          SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           sha=$(git rev-parse HEAD)
-          python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$sha"
+          if [[ -z "$RC_TAG" ]]; then
+            if [[ "$GITHUB_REF_TYPE" != branch || "$GITHUB_REF_NAME" != main ]]; then
+              echo "::error::Automatic RC numbering is restricted to main"
+              exit 1
+            fi
+            # Include draft releases as well as tags: never reuse a reserved number.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' > existing-rc-tags.txt
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' >> existing-rc-tags.txt
+            RC_TAG=$(python -m scripts.rc_version < existing-rc-tags.txt)
+          fi
           printf 'tag=%s\nsha=%s\n' "$RC_TAG" "$sha" >> "$GITHUB_OUTPUT"
+          printf 'RC candidate: %s (%s)\n' "$RC_TAG" "$sha"
+          if [[ ! -f packaging/rc-compliance/policy.json || -z "$RC_APPROVAL" ||
+                "$WINDOWS_SDK_ACCEPT_LICENSE" != true || "$SDK_CACHE_APPROVED" != true ]]; then
+            message="RC $RC_TAG is blocked: reviewed redistribution policy and explicit SDK/runtime approvals are required. No tag or release was created."
+            if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" == main ]]; then
+              echo "::notice::$message"
+              echo "$message" >> "$GITHUB_STEP_SUMMARY"
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::$message"
+            exit 1
+          fi
+          python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$sha"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Fetch and verify reviewed corresponding-source archives
+        if: steps.candidate.outputs.ready == 'true'
         env:
           RC_APPROVAL: ${{ vars.RC_APPROVAL }}
         run: python -m scripts.release_compliance sources --directory rc-reviewed-sources
       - uses: actions/upload-artifact@v4
+        if: steps.candidate.outputs.ready == 'true'
         with:
           name: rc-reviewed-sources
           path: rc-reviewed-sources/*
@@ -53,17 +86,21 @@ jobs:
           retention-days: 7
   core:
     needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
     uses: ./.github/workflows/ci.yml
   renderer:
     needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
     uses: ./.github/workflows/renderer.yml
   installers:
     needs: [preflight, core, renderer]
+    if: needs.preflight.outputs.ready == 'true'
     uses: ./.github/workflows/package.yml
     with:
       rc_tag: ${{ needs.preflight.outputs.tag }}
   publish:
     needs: [preflight, core, renderer, installers]
+    if: needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

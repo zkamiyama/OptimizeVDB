@@ -79,3 +79,22 @@ def test_assemble_requires_all_assets_and_approved_source_bytes(tmp_path, monkey
     (directory / "OptimizeVDB-0.1.0-rc.1-amd64.deb").write_text("tampered")
     with pytest.raises(RuntimeError, match="Size/hash mismatch"):
         rc.assemble(TAG, SHA, directory, root)
+
+@pytest.mark.parametrize("version,existing,expected", [
+    ("0.1.0", [], "v0.1.0-rc.1"),
+    ("0.1.0", ["v0.1.0-rc.1", "v0.1.0-rc.4", "v0.2.0-rc.99",
+               "v0.1.0-rc.0", "v0.1.0-rc.04"], "v0.1.0-rc.5"),
+    ("0.1.1", ["v0.1.0", "v0.1.0-rc.8"], "v0.1.1-rc.1"),
+])
+def test_automatic_rc_numbering(version, existing, expected):
+    from scripts.rc_version import next_rc_tag
+    assert next_rc_tag(version, existing) == expected
+
+
+@pytest.mark.parametrize("version,existing", [
+    ("0.1.0", ["v0.1.0"]), ("0.01.0", []), ("0.1.0-rc.1", []),
+])
+def test_automatic_rc_rejects_stable_or_invalid_base(version, existing):
+    from scripts.rc_version import next_rc_tag
+    with pytest.raises(ValueError):
+        next_rc_tag(version, existing)
