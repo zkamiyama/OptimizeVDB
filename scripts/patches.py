@@ -150,6 +150,14 @@ def check():
                            (ROOT / "renderer/cycles-pin.txt").read_text().strip())
         apply_stack(cycles, "cycles")
         apply_stack(cycles, "cycles_sdk")
+        # Exercise the exact patched upstream CMake policy before allocating
+        # the cross SDK or compiling any dependencies. Configure twice to
+        # catch cache overwrites and accumulating project flags.
+        cmake_probe = ROOT / "tests/cmake/cycles-cross-flags"
+        probe_build = root / "cycles-flag-probe"
+        for _ in range(2):
+            subprocess.run(["cmake", "-S", str(cmake_probe), "-B", str(probe_build),
+                            f"-DCYCLES_SOURCE={cycles}"], check=True)
         checkout_for_check(vcpkg, pins["vcpkg"]["url"], registry_baseline())
         prepare_ports(root, vcpkg)
     print("OVDB_PATCH_STACKS_OK", flush=True)

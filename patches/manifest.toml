@@ -15,7 +15,10 @@ patches = [
 ]
 
 [cycles_sdk]
-patches = ["cycles/0005-sdk-no-python.patch"]
+patches = [
+  "cycles/0005-sdk-no-python.patch",
+  "cycles/0006-windows-cross-flags.patch",
+]
 
 [ports.blosc]
 tree = "decfcf3c48609befc884d195937456a1c9676248"
