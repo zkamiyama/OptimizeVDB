@@ -19,3 +19,5 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r requirements-audit.txt
       - name: Test actual YAML recipes and strict policy before native builds
         run: python -m pytest -q audit_tests tests/test_redistribution_audit.py tests/test_release_compliance.py tests/test_rc_release.py tests/test_auto_release_policy.py
+      - name: Generate actual pinned Cycles source archives for Unix and Windows before native builds
+        run: python -m scripts.release_compliance cycles-check

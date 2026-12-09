@@ -332,6 +332,17 @@ def test_cycles_source_cold_and_cache_only_replay_match(tmp_path, monkeypatch, r
     (upstream / "src/app/main.cpp").write_bytes(b"upstream\n")
     git(upstream, "add", ".")
     git(upstream, "commit", "-qm", "upstream")
+    # Reproduce the real Cycles gitlink layout without fetching huge binaries.
+    binary_name = "lib/legacy/linux_x64"
+    binary_sha = git(upstream, "rev-parse", "HEAD")
+    (upstream / ".gitmodules").write_text(
+        '[submodule "lib/legacy/linux_x64"]\n'
+        '\tpath = lib/legacy/linux_x64\n\tupdate = none\n'
+        '\turl = https://projects.blender.org/blender/lib-linux_x64.git\n',
+        encoding="utf-8")
+    git(upstream, "add", ".gitmodules")
+    git(upstream, "update-index", "--add", "--cacheinfo", f"160000,{binary_sha},{binary_name}")
+    git(upstream, "commit", "-qm", "disabled binary gitlink")
     pin = git(upstream, "rev-parse", "HEAD")
     for original, _ in c.CYCLES_COPIED_INPUTS:
         path = root / original
@@ -374,6 +385,7 @@ def test_cycles_source_cold_and_cache_only_replay_match(tmp_path, monkeypatch, r
     cold_record = c.read(cold / f"source-cycles-{runner}.json")
     cache_record = c.read(cache / f"source-cycles-{runner}.json")
     assert cold_record["trees"] == cache_record["trees"]
+    assert cold_record["omitted_precompiled_submodules"] == cache_record["omitted_precompiled_submodules"] == {binary_name: binary_sha}
     assert cold_record["source_origin"] == "build-checkout"
     assert cache_record["source_origin"] == "qualified-cache-source-replay"
 
@@ -396,3 +408,62 @@ def test_cycles_cache_replay_requires_unix_native_identity(tmp_path):
                           ("windows-2022", "b" * 64)):
         with pytest.raises(RuntimeError, match="Missing Cycles build checkout"):
             c.cycles_source(runner, tmp_path / "out", tmp_path, native_manifest_sha256=value)
+
+
+
+@pytest.mark.parametrize("kind", ["unknown", "changed-url", "changed-update", "populated"])
+def test_only_reviewed_empty_disabled_binary_gitlinks_can_be_omitted(tmp_path, kind):
+    repo = tmp_path / "cycles"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.org")
+    git("config", "user.name", "test")
+    (repo / "source.cpp").write_text("source", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "source")
+    pin = git("rev-parse", "HEAD")
+    name = "lib/real-source" if kind == "unknown" else "lib/linux_x64"
+    url = ("https://example.org/unknown.git" if kind == "changed-url" else
+           "https://projects.blender.org/blender/lib-linux_x64.git")
+    update = "checkout" if kind == "changed-update" else "none"
+    (repo / ".gitmodules").write_text(
+        f'[submodule "{name}"]\n\tpath = {name}\n\turl = {url}\n\tupdate = {update}\n',
+        encoding="utf-8")
+    git("add", ".gitmodules")
+    git("update-index", "--add", "--cacheinfo", f"160000,{pin},{name}")
+    git("commit", "-qm", "gitlink")
+    (repo / name).mkdir(parents=True)
+    if kind == "populated":
+        (repo / name / "unreviewed.lib").write_bytes(b"private binary")
+    if kind == "unknown":
+        assert c.cycles_precompiled_gitlinks(repo) == {}
+        with tarfile.open(tmp_path / "source.tar.gz", "w:gz") as archive:
+            with pytest.raises(RuntimeError, match="Uninitialized or mismatched submodule"):
+                c.archive_tracked(archive, repo, "cycles", {}, {})
+    else:
+        with pytest.raises(RuntimeError, match="identity or update policy changed|populated precompiled"):
+            c.cycles_precompiled_gitlinks(repo)
+
+
+def test_precompiled_archive_layout_rejects_binary_and_missing_copies(tmp_path):
+    import io
+    path = tmp_path / "cycles.tar.gz"
+    omitted = {"lib/linux_x64": "b" * 40}
+    with tarfile.open(path, "w:gz") as archive:
+        for name in [*(f"cycles/{copied}" for _, copied in c.CYCLES_COPIED_INPUTS),
+                     "cycles/lib/linux_x64/private.lib"]:
+            member = tarfile.TarInfo(name)
+            member.size = 1
+            archive.addfile(member, io.BytesIO(b"x"))
+    with pytest.raises(RuntimeError, match="Unexpected precompiled binary"):
+        c.verify_cycles_archive_layout(path, omitted)
+    with tarfile.open(path, "w:gz"):
+        pass
+    with pytest.raises(RuntimeError, match="Missing generated"):
+        c.verify_cycles_archive_layout(path, omitted)
+    with pytest.raises(RuntimeError, match="Invalid omitted"):
+        c.verify_cycles_archive_layout(path, {"lib/source": "a" * 40})

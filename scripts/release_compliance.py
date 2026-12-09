@@ -612,7 +612,45 @@ def git(root, *args):
     return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8")
 
 
-def archive_tracked(archive, checkout, prefix, trees):
+# Cycles uses Pixi/vcpkg dependencies in all qualified CPU builds
+# (WITH_LIBS_PRECOMPILED=OFF). Upstream .gitmodules explicitly disables these
+# ten platform binary repositories. They are not corresponding source.
+CYCLES_PRECOMPILED_GITLINKS = frozenset({
+    "lib/linux_x64", "lib/linux_arm64", "lib/macos_arm64",
+    "lib/windows_x64", "lib/windows_arm64",
+    "lib/legacy/linux_x64", "lib/legacy/macos_arm64", "lib/legacy/macos_x64",
+    "lib/legacy/windows_x64", "lib/legacy/windows_arm64",
+})
+
+
+def cycles_precompiled_gitlinks(checkout):
+    """Recognize only the reviewed, disabled binary repositories."""
+    excluded = {}
+    for line in git(checkout, "ls-files", "--stage", "-z").split("\0"):
+        if not line:
+            continue
+        meta, name = line.split("\t", 1)
+        mode, sha, stage = meta.split()
+        if mode != "160000" or name not in CYCLES_PRECOMPILED_GITLINKS:
+            continue
+        require(stage == "0", "Unmerged precompiled gitlink")
+        # Read the staged .gitmodules, not mutable local Git configuration.
+        def setting(key):
+            return git(checkout, "config", "--blob", ":.gitmodules",
+                       "--get", f"submodule.{name}.{key}").strip()
+        platform = name.rsplit("/", 1)[-1]
+        require(setting("path") == name and setting("update") == "none"
+                and setting("url") == f"https://projects.blender.org/blender/lib-{platform}.git",
+                f"Precompiled submodule identity or update policy changed: {name}")
+        path = checkout / relative_path(name)
+        require(not path.is_symlink() and (not path.exists()
+                or (path.is_dir() and not any(path.iterdir()))),
+                f"Unexpected populated precompiled library checkout: {name}")
+        excluded[name] = sha
+    return excluded
+
+
+def archive_tracked(archive, checkout, prefix, trees, omitted_gitlinks=None):
     # Git index includes the exact staged upstream patches. Never include a
     # build directory, a .git database, the xwin sysroot or untracked files.
     subprocess.run(["git", "diff", "--quiet", "--"], cwd=checkout, check=True)
@@ -627,7 +665,13 @@ def archive_tracked(archive, checkout, prefix, trees):
         path = checkout / relative_path(name)
         arcname = prefix + "/" + name
         if mode == "160000":
-            require(path.is_dir() and git(path, "rev-parse", "HEAD").strip() == sha,
+            if name in (omitted_gitlinks or {}):
+                require(omitted_gitlinks[name] == sha, f"Excluded gitlink changed: {name}")
+                continue
+            require(path.is_dir() and not path.is_symlink()
+                    and (path / ".git").exists()
+                    and Path(git(path, "rev-parse", "--show-toplevel").strip()).resolve() == path.resolve()
+                    and git(path, "rev-parse", "HEAD").strip() == sha,
                     f"Uninitialized or mismatched submodule: {name}")
             archive_tracked(archive, path, arcname, trees)
         else:
@@ -646,11 +690,13 @@ CYCLES_COPIED_INPUTS = (
 )
 
 
-def reconstruct_cycles_checkout(checkout, pin, root):
-    """Source-only replay of the pinned Unix build, without CMake or a compiler."""
+def reconstruct_cycles_checkout(checkout, pin, root, *, windows_sdk=False):
+    """Source-only replay of a pinned build, without CMake or a compiler."""
     from scripts import patches
     patches.checkout_for_check(checkout, "https://github.com/blender/cycles.git", pin)
     patches.apply_stack(checkout, "cycles")
+    if windows_sdk:
+        patches.apply_stack(checkout, "cycles_sdk")
     subprocess.run(["git", "submodule", "update", "--init", "--recursive", "--depth", "1"],
                    cwd=checkout, check=True)
     for original, copied in CYCLES_COPIED_INPUTS:
@@ -664,15 +710,52 @@ def archive_cycles_checkout(checkout, pin, output, runner, root):
     output.mkdir(parents=True, exist_ok=True)
     path = output / f"source-cycles-{runner}.tar.gz"
     trees = {}
+    omitted = cycles_precompiled_gitlinks(checkout)
     with tarfile.open(path, "w:gz", compresslevel=3) as archive:
-        archive_tracked(archive, checkout, "cycles", trees)
+        archive_tracked(archive, checkout, "cycles", trees, omitted)
         for original, copied in CYCLES_COPIED_INPUTS:
             source = checkout / copied
             require(source.is_file() and not source.is_symlink() and digest(source) == digest(root / original),
                     f"Generated Cycles source differs: {copied}")
             archive.add(source, arcname="cycles/" + copied, recursive=False)
     require(trees and path.stat().st_size > 0, "Empty corresponding Cycles source")
-    return path, trees
+    verify_cycles_archive_layout(path, omitted)
+    return path, trees, omitted
+
+
+def verify_cycles_archive_layout(path, omitted):
+    require(isinstance(omitted, dict) and set(omitted) <= CYCLES_PRECOMPILED_GITLINKS
+            and all(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{40}", sha)
+                    for sha in omitted.values()),
+            "Invalid omitted precompiled gitlink evidence")
+    # The published source must not contain these unused binary repositories,
+    # including when an attacker or a future packager inserts files manually.
+    with tarfile.open(path, "r:gz") as archive:
+        names = set()
+        for member in archive:
+            name = member.name
+            require(name not in names, f"Duplicate Cycles source archive member: {name}")
+            names.add(name)
+            require(not any(name == "cycles/" + p or name.startswith("cycles/" + p + "/")
+                            for p in omitted),
+                    f"Unexpected precompiled binary in Cycles source: {name}")
+        require(all("cycles/" + copied in names for _, copied in CYCLES_COPIED_INPUTS),
+                "Missing generated Cycles source in archive")
+
+
+def check_cycles_source(root=ROOT):
+    """Exercise real upstream Unix and Windows source archives before compilation."""
+    pin = (root / "renderer/cycles-pin.txt").read_text().strip()
+    with tempfile.TemporaryDirectory(prefix="ovdb-cycles-archive-check-") as tmp:
+        temp = Path(tmp)
+        for runner in ("ubuntu-24.04", "windows-2022"):
+            checkout = temp / runner
+            reconstruct_cycles_checkout(checkout, pin, root, windows_sdk=runner == "windows-2022")
+            path, trees, omitted = archive_cycles_checkout(checkout, pin, temp / "out", runner, root)
+            require(trees["cycles"]["head"] == pin, "Source preflight pin mismatch")
+            print(f"{runner}: archived actual pinned patched source, {len(omitted)} unused binary "
+                  f"gitlinks recorded, SHA-256 {digest(path)}", flush=True)
+    print("OVDB_CYCLES_SOURCE_ARCHIVES_OK", flush=True)
 
 
 def cycles_source(runner, output, root=ROOT, *, native_manifest_sha256=None):
@@ -682,7 +765,7 @@ def cycles_source(runner, output, root=ROOT, *, native_manifest_sha256=None):
     if checkout.exists():
         # Cold build: archive the actual patched build checkout, never replace
         # an existing dirty or wrong-revision tree with a clean reconstruction.
-        path, trees = archive_cycles_checkout(checkout, pin, output, runner, root)
+        path, trees, omitted = archive_cycles_checkout(checkout, pin, output, runner, root)
         origin = "build-checkout"
     else:
         # Qualified Unix caches intentionally contain runtime files only.
@@ -694,11 +777,12 @@ def cycles_source(runner, output, root=ROOT, *, native_manifest_sha256=None):
         with tempfile.TemporaryDirectory(prefix="ovdb-cycles-source-") as tmp:
             restored = Path(tmp) / "cycles"
             reconstruct_cycles_checkout(restored, pin, root)
-            path, trees = archive_cycles_checkout(restored, pin, output, runner, root)
+            path, trees, omitted = archive_cycles_checkout(restored, pin, output, runner, root)
         origin = "qualified-cache-source-replay"
     record = {"runner": runner, "sha": git(root, "rev-parse", "HEAD").strip(),
               "inputs_sha256": canonical_digest(inputs(root)), "trees": trees,
-              "archive_sha256": digest(path), "source_origin": origin}
+              "archive_sha256": digest(path), "source_origin": origin,
+              "omitted_precompiled_submodules": omitted}
     if runner == "windows-2022":
         cross = root / "build/cross-windows/cross-manifest.json"
         require(read(cross)["producer_sha"] == record["sha"], "Mixed cross source/producer revisions")
@@ -717,6 +801,7 @@ def verify_cycles(runner, directory, candidate, policy, cross=None, *, native_ma
             and record.get("trees") and path.is_file()
             and record.get("archive_sha256") == digest(path),
             "Missing or mismatched corresponding Cycles source")
+    verify_cycles_archive_layout(path, record.get("omitted_precompiled_submodules"))
     if runner == "windows-2022":
         expected = digest(cross) if isinstance(cross, Path) else cross
         require(expected and record.get("cross_manifest_sha256") == expected
@@ -785,7 +870,7 @@ def draft(inventories, root=ROOT):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("inputs", "sources", "cycles", "draft"))
+    parser.add_argument("mode", choices=("inputs", "sources", "cycles", "cycles-check", "draft"))
     parser.add_argument("--inventory", type=Path, action="append", default=[])
     parser.add_argument("--runner", choices=RUNNERS)
     parser.add_argument("--directory", type=Path, default=ROOT / "rc-reviewed-sources")
@@ -796,6 +881,8 @@ def main():
         download_sources(load_policy(), args.directory)
     elif args.mode == "draft":
         print(json.dumps(draft(args.inventory), indent=2, sort_keys=True))
+    elif args.mode == "cycles-check":
+        check_cycles_source()
     else:
         cycles_source(args.runner, args.directory)
 
