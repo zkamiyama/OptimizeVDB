@@ -89,7 +89,10 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: native-cache
-        if: vars.SDK_CACHE_APPROVED == 'true' && inputs.rc_tag == ''
+        # RC reuses the exact provenance-sealed native bundle already built
+        # and tested by the development audit; package it again with the RC
+        # version without recompiling unchanged OpenUSD/hdCycles.
+        if: vars.SDK_CACHE_APPROVED == 'true'
         with:
           path: build/qualified-native
           key: qualified-native-${{ matrix.os }}-${{ steps.native-key.outputs.key }}
