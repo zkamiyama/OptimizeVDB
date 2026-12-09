@@ -186,7 +186,6 @@ jobs:
           patches.checkout_for_check(Path("audit-vcpkg"), pins["vcpkg"]["url"], pins["vcpkg"]["sha"])
           PY
       - name: Hash-check actual evidence, classify obligations and verify source candidates
-        env:
         shell: bash
         run: |
           python -m scripts.redistribution_audit \
