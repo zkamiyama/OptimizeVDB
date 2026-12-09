@@ -1,0 +1,71 @@
+name: RC publication recovery
+on:
+  push:
+    branches: [main]
+    paths: ['.github/rc-recovery.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: rc-release
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test paginated publication verifier
+        run: python -m unittest discover -s tests -p test_rc_publish.py
+      - name: Verify exact previous RC and every qualification job
+        id: request
+        run: |
+          python -m scripts.rc_publish --recovery .github/rc-recovery.json --verify-recovery
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          request = json.loads(Path(".github/rc-recovery.json").read_text())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for key in ("run_id", "tag", "sha"):
+                  print(f"{key}={request[key]}", file=out)
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.request.outputs.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.request.outputs.run_id }}
+          pattern: rc-package-*
+          path: candidate/rc-download
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.request.outputs.run_id }}
+          name: rc-auto-policy
+          path: candidate/packaging/rc-compliance
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.request.outputs.run_id }}
+          name: rc-auto-sources
+          path: candidate/rc-reviewed-sources
+      - name: Reassemble and verify original candidate, installers, policy and sources
+        working-directory: candidate
+        env:
+          RC_TAG: ${{ steps.request.outputs.tag }}
+          CANDIDATE_SHA: ${{ steps.request.outputs.sha }}
+        run: python -m scripts.rc_release assemble --tag "$RC_TAG" --sha "$CANDIDATE_SHA"
+      - name: Verify ALL existing draft assets and publish without rebuild or reupload
+        run: python -m scripts.rc_publish --recovery .github/rc-recovery.json --directory candidate/rc-download --notes candidate/release-notes.md

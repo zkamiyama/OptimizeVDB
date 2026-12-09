@@ -3,6 +3,15 @@ on:
   push:
     branches: [main]
     tags: ['v*-rc.*']
+    # Publication-only maintenance is not a new binary release candidate.
+    paths-ignore:
+      - '.github/workflows/release-rc.yml'
+      - '.github/workflows/rc-recovery.yml'
+      - '.github/rc-recovery.json'
+      - 'scripts/rc_publish.py'
+      - 'tests/test_rc_publish.py'
+      - 'AGENTS.md'
+      - 'docs/rc-release.md'
   workflow_dispatch:
     inputs:
       tag:
@@ -175,45 +184,7 @@ jobs:
         run: python -m scripts.rc_release assemble --tag "$RC_TAG" --sha "$CANDIDATE_SHA"
       - name: Create draft, verify every uploaded asset, then publish prerelease
         shell: bash
-        run: |
-          set -euo pipefail
-          # Never move an existing tag or overwrite an existing release.
-          ref=$(git ls-remote --tags origin "refs/tags/$RC_TAG" "refs/tags/$RC_TAG^{}")
-          if [[ -z "$ref" ]]; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$RC_TAG" -f sha="$CANDIDATE_SHA" >/dev/null
-          fi
-          ref=$(git ls-remote --tags origin "refs/tags/$RC_TAG" "refs/tags/$RC_TAG^{}")
-          resolved=$(printf '%s\n' "$ref" | awk '$2 ~ /\^\{\}$/ {peeled=$1; next} {base=$1} END {print peeled ? peeled : base}')
-          test "$resolved" = "$CANDIDATE_SHA"
-          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq "$RC_TAG" <<< "$existing"; then
-            echo "A release (including a draft) already exists; refusing to overwrite it" >&2
-            exit 1
-          fi
-          gh release create "$RC_TAG" --verify-tag --draft --prerelease --latest=false --title "OptimizeVDB $RC_TAG" --notes-file release-notes.md rc-download/*
-          # GitHub's asset metadata must match the locally verified files.
-          release_id=$(gh release view "$RC_TAG" --json databaseId,isDraft,isPrerelease --jq 'select(.isDraft and .isPrerelease) | .databaseId')
-          [[ "$release_id" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" > uploaded-assets.json
-          python - <<'PY'
-          import hashlib, json
-          from pathlib import Path
-          local = {p.name: p for p in Path("rc-download").iterdir()}
-          assets = json.loads(Path("uploaded-assets.json").read_text())
-          if len(assets) != len(local) or {a["name"] for a in assets} != set(local):
-              raise RuntimeError("Uploaded release asset list differs")
-          for asset in assets:
-              path = local[asset["name"]]
-              with path.open("rb") as stream:
-                  digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-              if asset["size"] != path.stat().st_size or asset.get("digest") != digest or asset.get("state") != "uploaded":
-                  raise RuntimeError("Uploaded asset not verified: " + path.name)
-          PY
-          gh release edit "$RC_TAG" --draft=false --prerelease --latest=false
-          result=$(gh release view "$RC_TAG" --json url,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease) | .url')
-          test -n "$result"
-          printf 'Published: %s\n' "$result"
-          printf '## Published experimental RC\n\n[%s](%s)\n\nCommit: `%s`\n\nAll CI and installer qualification gates passed. Owner real-machine testing takes place after publication.\n' "$RC_TAG" "$result" "$CANDIDATE_SHA" >> "$GITHUB_STEP_SUMMARY"
+        run: python -m scripts.rc_publish --tag "$RC_TAG" --sha "$CANDIDATE_SHA" --directory rc-download --notes release-notes.md
 
   # The compliance gate may be incomplete even though all three native
   # installers were successfully tested. Give the repository owner private

@@ -74,3 +74,7 @@ authorized public release; resolving source/notice obligations remains necessary
 
 The draft never reuses or forges the reviewed release policy. The public RC
 cannot proceed while the audit reports unresolved evidence.
+
+### Recover a completed candidate after a publication-only failure
+
+The shared `scripts/rc_publish.py` lists every API page and compares the complete assembled asset inventory. It can safely resume an existing byte-identical draft or confirm an already-published identical RC; it refuses mismatching or partial uploads. The recovery workflow uses `.github/rc-recovery.json` (exact completed failed RC run ID, release ID, tag and commit SHA), verifies every prior qualification job and successful assembly, downloads the original automatic policy/source/installer artifacts, checks out the candidate commit and reassembles with that candidate's verifier. Only then does it compare all uploaded asset hashes and sizes and publish the existing draft. It never rebuilds native libraries, moves a tag, replaces an asset, or publishes a technical preview. Updating the recovery request on main or manually dispatching the recovery workflow starts this process while artifacts remain available. Publication-only maintenance changes do not allocate a new RC number. For checked-in policy candidates, use the standard workflow retry rather than this automatic-policy recovery workflow.
