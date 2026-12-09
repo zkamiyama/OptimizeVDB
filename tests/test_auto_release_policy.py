@@ -1,0 +1,55 @@
+from pathlib import Path
+import hashlib
+import pytest
+from scripts.auto_release_policy import decision_for, source_assets
+from scripts.license_rules import license_choices
+
+
+def row(key, expression="MIT", status="notice-only-candidate"):
+    return {"component": key, "status": status, "requirements": [],
+            "license_choice": license_choices(expression), "notice_sha256": {},
+            "owned_input_files": ["lib/libexample.so"]}
+
+
+def test_permissive_component_requires_actual_notice(tmp_path):
+    item = {"name": "example", "sha256": "a" * 64}
+    record = {"review": {"components": {}, "payload_paths": []}, "files": {}}
+    provenance = {"conda": {"conda:renderer:example": {"status": "exact-prefix-record"}}}
+    with pytest.raises(ValueError, match="license/attribution"):
+        decision_for(row("conda:renderer:example"), item, "ubuntu-24.04", record,
+                     provenance, {}, tmp_path)
+    decision, assets = decision_for(row("conda:renderer:example"), item,
+                                     "ubuntu-24.04", record, provenance,
+                                     {"LICENSE": "Copyright example; MIT license"}, tmp_path)
+    assert decision["distribution"] == "bundled"
+    assert decision["license"] == "MIT"
+    assert assets == {}
+
+
+def test_source_cannot_be_approved_without_bytes(tmp_path):
+    candidate = row("conda:app:example", "LGPL-3.0-only", "source-or-license-choice-required")
+    candidate["source_candidates"] = [
+        {"verification": {"status": "archive-hash-verified", "asset": "a.tar.gz",
+                          "sha256": "b" * 64}, "patches": []}
+    ]
+    with pytest.raises(ValueError, match="bytes missing or changed"):
+        source_assets(candidate, {}, tmp_path)
+    (tmp_path / "a.tar.gz").write_bytes(b"source")
+    candidate["source_candidates"][0]["verification"]["sha256"] = hashlib.sha256(b"source").hexdigest()
+    assert source_assets(candidate, {}, tmp_path) == {
+        "a.tar.gz": hashlib.sha256(b"source").hexdigest()
+    }
+
+
+def test_unknown_grant_remains_blocked(tmp_path):
+    with pytest.raises(ValueError, match="unknown"):
+        r = row("vcpkg:example", "LicenseRef-unknown", "unknown")
+        decision_for(r, {"name": "example"}, "windows-2022",
+                     {"review": {"components": {}, "payload_paths": []}, "files": {}},
+                     {}, {"LICENSE": "unreviewed terms"}, tmp_path)
+
+
+def test_expression_alternative_and_conjunction():
+    assert license_choices("BSD-3-Clause OR GPL-2.0-only")["selected"] == "BSD-3-Clause"
+    assert license_choices("MIT AND LGPL-3.0-only")["obligation"] == "source"
+    assert license_choices("MIT AND LicenseRef-unknown") is None

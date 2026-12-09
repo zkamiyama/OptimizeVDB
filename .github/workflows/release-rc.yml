@@ -19,12 +19,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Audit the actual successful installer payloads before any public release.
+  # This replaces the manual per-dependency policy creation step.
+  audit:
+    uses: ./.github/workflows/package.yml
+    with:
+      prepare_rc_policy: true
   preflight:
+    needs: audit
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       tag: ${{ steps.candidate.outputs.tag }}
       sha: ${{ steps.candidate.outputs.sha }}
+      generated_policy: ${{ steps.policy.outputs.generated_policy }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,7 +40,42 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify exact candidate and repository redistribution policy
+      - uses: actions/download-artifact@v4
+        with:
+          name: redistribution-audit
+          path: audit-result
+      - name: Select repository policy or automatically generated evidence
+        id: policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f packaging/rc-compliance/policy.json ]]; then
+            echo "generated_policy=false" >> "$GITHUB_OUTPUT"
+          else
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          record = json.loads(Path("audit-result/audit.json").read_text())
+          automatic = record.get("automatic_policy", {})
+          if automatic.get("status") != "ready":
+              blockers = automatic.get("blockers", [])
+              for b in blockers:
+                  print(f"{b['runner']}: {b['component']}: {b['reason']}")
+              raise SystemExit(f"Automatic redistribution evidence incomplete ({len(blockers)} exceptions). See redistribution-audit artifact.")
+          PY
+            echo "generated_policy=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.policy.outputs.generated_policy == 'true'
+        with:
+          name: rc-auto-policy
+          path: packaging/rc-compliance
+      - uses: actions/download-artifact@v4
+        if: steps.policy.outputs.generated_policy == 'true'
+        with:
+          name: rc-auto-sources
+          path: rc-reviewed-sources
+      - name: Verify exact candidate and redistribution policy
         id: candidate
         shell: bash
         env:
@@ -70,9 +113,14 @@ jobs:
             exit 1
           fi
           python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$sha"
+      - name: Verify automatically collected source bytes
+        if: steps.policy.outputs.generated_policy == 'true'
+        run: python -c "from pathlib import Path; from scripts import release_compliance as c; c.verify_sources(c.load_policy(), Path('rc-reviewed-sources'))"
       - name: Fetch and verify reviewed corresponding-source archives
+        if: steps.policy.outputs.generated_policy != 'true'
         run: python -m scripts.release_compliance sources --directory rc-reviewed-sources
       - uses: actions/upload-artifact@v4
+        if: steps.policy.outputs.generated_policy != 'true'
         with:
           name: rc-reviewed-sources
           path: rc-reviewed-sources/*
@@ -90,6 +138,7 @@ jobs:
     uses: ./.github/workflows/package.yml
     with:
       rc_tag: ${{ needs.preflight.outputs.tag }}
+      generated_policy: ${{ needs.preflight.outputs.generated_policy == 'true' }}
   publish:
     needs: [preflight, core, renderer, installers]
     runs-on: ubuntu-24.04
@@ -114,8 +163,13 @@ jobs:
           path: rc-download
           merge-multiple: true
       - uses: actions/download-artifact@v4
+        if: needs.preflight.outputs.generated_policy == 'true'
         with:
-          name: rc-reviewed-sources
+          name: rc-auto-policy
+          path: packaging/rc-compliance
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.preflight.outputs.generated_policy == 'true' && 'rc-auto-sources' || 'rc-reviewed-sources' }}
           path: rc-reviewed-sources
       - name: Verify all assets and prepare checksums
         run: python -m scripts.rc_release assemble --tag "$RC_TAG" --sha "$CANDIDATE_SHA"

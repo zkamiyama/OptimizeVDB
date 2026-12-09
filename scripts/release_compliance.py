@@ -71,7 +71,8 @@ def inputs(root=ROOT):
         "scripts/python_runtime.py", "scripts/vc_runtime.py", "scripts/system_vc.py",
         "packaging/vc-runtime.ps1",
         "scripts/release_compliance.py", "scripts/rc_release.py",
-        "scripts/redistribution_audit.py", "scripts/audit_provenance.py",
+        "scripts/redistribution_audit.py", "scripts/audit_provenance.py", "scripts/license_rules.py",
+        "scripts/auto_release_policy.py",
         "scripts/cross_windows.py", "scripts/cross_artifact.py",
         "scripts/native_bundle.py", "renderer/build.py",
         "scripts/package_environment.py", "scripts/windows_dependencies.py",
@@ -366,9 +367,13 @@ def load_policy(root=ROOT, raw=None):
     for name, item in sources.items():
         require(re.fullmatch(r"source-reviewed-[A-Za-z0-9_.-]+\.(?:zip|tar\.gz|tar\.xz|tar\.bz2)", name)
                 and HEX.fullmatch(item.get("sha256", "")), f"Invalid source asset: {name}")
-        url = urlparse(item.get("url", ""))
-        require(url.scheme == "https" and bool(url.netloc) and not url.username,
-                f"Source asset must use public HTTPS: {name}")
+        if item.get("origin") == "verified-audit-artifact":
+            require(policy.get("generation") == "automatic-evidence-v1",
+                    "Generated source asset requires an automatic evidence policy")
+        else:
+            url = urlparse(item.get("url", ""))
+            require(url.scheme == "https" and bool(url.netloc) and not url.username,
+                    f"Source asset must use public HTTPS: {name}")
     return policy
 
 

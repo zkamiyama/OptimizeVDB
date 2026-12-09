@@ -4,11 +4,12 @@ from __future__ import annotations
 from email.parser import Parser
 from pathlib import Path, PurePosixPath
 import json
+import zipfile
 
 from scripts import release_compliance as c
 
 
-def conda_metadata(prefix, label, components, payload_paths):
+def conda_metadata(prefix, label, components, payload_paths, recipes=None, origins=None):
     result = {}
     # Matching a basename after relocation is only an attribution candidate.
     # Never use an absent match as proof that static/embedded code is absent.
@@ -28,7 +29,14 @@ def conda_metadata(prefix, label, components, payload_paths):
             result[key] = {"status": "prefix-record-mismatch"}
             continue
         source = data.get("extracted_package_dir") or (data.get("link") or {}).get("source")
+        owned = {p.replace("\\", "/") for p in data.get("files", [])}
         evidence = {"status": "exact-prefix-record", "package_sha256": data.get("sha256"),
+                    "owned_input_files": sorted(owned & origins) if origins is not None else None,
+                    "package_file_roles": {
+                        "native": sum(p.endswith((".a", ".lib", ".o", ".obj", ".h", ".hpp", ".hxx", ".inl", ".cuh"))
+                                      for p in owned),
+                        "all": len(owned),
+                    },
                     "possible_payload_files": sorted({match for owned in data.get("files", [])
                         for match in by_name.get(PurePosixPath(owned.replace("\\", "/")).name.casefold(), [])})}
         if source:
@@ -40,7 +48,27 @@ def conda_metadata(prefix, label, components, payload_paths):
                 evidence["recipe_files"] = {p.relative_to(recipe).as_posix(): c.digest(p)
                     for p in sorted(recipe.rglob("*")) if p.is_file() and not p.is_symlink()
                     and p.resolve().is_relative_to(recipe.resolve())}
-                for filename in ("meta.yaml.rendered", "meta.yaml", "recipe.yaml"):
+                # Preserve actual text recipes, scripts and patches, not package binaries.
+                if recipes is not None:
+                    captured = {}
+                    for relative, sha in evidence["recipe_files"].items():
+                        path = recipe / c.relative_path(relative)
+                        if path.stat().st_size > 8 * 1024 * 1024:
+                            continue
+                        data_bytes = path.read_bytes()
+                        if b"\0" in data_bytes:
+                            continue
+                        try:
+                            data_bytes.decode("utf-8")
+                        except UnicodeError:
+                            continue
+                        if c.hashlib.sha256(data_bytes).hexdigest() != sha:
+                            raise RuntimeError(f"Recipe changed during collection: {path}")
+                        recipes.writestr(f"{label}/{name}/{relative}", data_bytes)
+                        captured[relative] = sha
+                    evidence["captured_recipe_files"] = captured
+                # rattler-build records actual finalized source revisions here.
+                for filename in ("rendered_recipe.yaml", "meta.yaml.rendered", "meta.yaml", "parent/meta.yaml", "recipe.yaml"):
                     p = recipe / filename
                     if p.is_file() and not p.is_symlink() and p.stat().st_size <= 2 * 1024 * 1024:
                         try:
@@ -49,6 +77,9 @@ def conda_metadata(prefix, label, components, payload_paths):
                             continue
                         evidence["recipe_name"] = filename
                         evidence["rendered_recipe"] = text
+                        parent = recipe / "parent/meta.yaml"
+                        if filename == "meta.yaml" and parent.is_file() and parent.stat().st_size <= 2 * 1024 * 1024:
+                            evidence["parent_recipe"] = parent.read_text(encoding="utf-8")
                         break
             about = info / "about.json"
             if about.is_file() and about.stat().st_size <= 1024 * 1024:
@@ -89,8 +120,22 @@ def wheel_metadata(app, components):
 def collect(app, runner, prefixes, record, output):
     review = record["review"]
     conda = {}
-    for label, prefix in prefixes:
-        conda.update(conda_metadata(prefix, label, review["components"], review["payload_paths"]))
+    origins = {}
+    if runner != "windows-2022":
+        origins = c.read(app / "notices/native-conda-origins.json")
+        origins["app"] = sorted(set(origins["app"]) | set(c.read(
+            output.parent.parent / "build/pyinstaller-conda-origins.json")))
+    recipe_archive = output.with_name("audit-recipes.zip")
+    with zipfile.ZipFile(recipe_archive, "w", compression=zipfile.ZIP_DEFLATED) as recipes:
+        for label, prefix in prefixes:
+            conda.update(conda_metadata(prefix, label, review["components"], review["payload_paths"], recipes,
+                                        set(origins[label]) if label in origins else None))
     c.write(output, {"schema": 1, "runner": runner, "inventory_sha256": record["inventory_sha256"],
+                     "recipe_archive_sha256": c.digest(recipe_archive),
+                     "input_origins": origins,
+                     "unattributed_inputs": {label: sorted(set(paths) - {
+                         p for key, item in conda.items() if key.startswith(f"conda:{label}:")
+                         for p in (item.get("owned_input_files") or [])})
+                         for label, paths in origins.items()},
                      "conda": conda, "wheels": wheel_metadata(app, review["components"])
                      if runner == "windows-2022" else {}})

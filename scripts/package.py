@@ -365,6 +365,7 @@ def main():
         report["inventory_sha256"]=inventory["inventory_sha256"]
         report["inventory_file_sha256"]=digest(DIST/"release-inventory.json")
         report["audit_provenance_sha256"]=digest(DIST/"audit-provenance.json")
+        report["audit_recipes_sha256"]=digest(DIST/"audit-recipes.zip")
     if sys.platform.startswith("linux"):
         report["deb_depends"]=run("dpkg-deb","-f",installer,"Depends",capture=True).stdout.strip()
         report["installer_smoke_environment"]="ubuntu:24.04 (APT, clean container)" if a.installer_smoke else None

@@ -120,6 +120,7 @@ jobs:
             dist/release-inventory.json
             dist/observed-notices.zip
             dist/audit-provenance.json
+            dist/audit-recipes.zip
             dist/OptimizeVDB/notices/*.json
             dist/OptimizeVDB/notices/*lock
             build/qualified-native/native-bundle.json

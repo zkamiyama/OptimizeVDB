@@ -70,7 +70,16 @@ def relocate(folder):
             rel=Path(os.path.relpath(folder,f.parent)).as_posix()
             run("patchelf","--set-rpath","$ORIGIN" if rel=="." else "$ORIGIN/"+rel,f)
 
-def stage_usd_plugins(prefix,destination):
+def origin_path(prefix, path, origins):
+    if origins is None:
+        return
+    prefix = prefix.resolve()
+    for source in (path.absolute(), path.resolve()):
+        if source.is_relative_to(prefix) and source.is_file():
+            origins.add(source.relative_to(prefix).as_posix())
+
+
+def stage_usd_plugins(prefix,destination,origins=None):
     """Keep plugin resources and copy dynamically loaded USD libraries.
 
     Runtime dependency scanning of the executable alone cannot discover
@@ -93,6 +102,9 @@ def stage_usd_plugins(prefix,destination):
         # Schema code-generation templates are not registered runtime plugins.
         shutil.copytree(root,copied,symlinks=False,
                         ignore=shutil.ignore_patterns("codegenTemplates"))
+        for staged in copied.rglob("*"):
+            if staged.is_file():
+                origin_path(prefix, root / staged.relative_to(copied), origins)
         if (copied/"plugInfo.json").is_file():
             includes.append(f"{index}/plugInfo.json")
         else:
@@ -118,6 +130,7 @@ def stage_usd_plugins(prefix,destination):
                     if library is None:
                         raise RuntimeError(f"USD plugin library missing: {old}: {name}")
                 libraries.add(library)
+                origin_path(prefix, library, origins)
                 copy_unique(library,destination/library.name)
                 plugin["LibraryPath"]=Path(os.path.relpath(destination/library.name,installed_root)).as_posix()
                 changed=True
@@ -126,7 +139,7 @@ def stage_usd_plugins(prefix,destination):
     (dest/"plugInfo.json").write_text(json.dumps({"Includes":includes},indent=2),encoding="utf-8")
     return libraries
 
-def stage_worker(executable,prefix,destination,resources=None):
+def stage_worker(executable,prefix,destination,resources=None,origins=None):
     if not executable.is_file():
         raise FileNotFoundError(executable)
     destination.mkdir(parents=True,exist_ok=True)
@@ -142,7 +155,7 @@ def stage_worker(executable,prefix,destination,resources=None):
     copy_unique(executable,destination/executable.name)
     plugin_libraries=set()
     if resources is not None:
-        plugin_libraries.update(stage_usd_plugins(prefix,destination))
+        plugin_libraries.update(stage_usd_plugins(prefix,destination,origins))
         for library in (resources/"hydra").rglob("*"):
             if library.is_file() and library.suffix.lower() in {".so",".dll",".dylib"}:
                 plugin_libraries.add(library)
@@ -176,15 +189,18 @@ def stage_worker(executable,prefix,destination,resources=None):
         for line in out.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 libpath=Path(line)
+                origin_path(prefix, libpath, origins)
                 copy_unique(libpath,destination/libpath.name)
     relocate(destination)
 
 def stage_native(app,renderer_dir,renderer_prefix,sdk_runtime=None):
     app.mkdir(parents=True,exist_ok=True)
+    origins = {"app": set(), "renderer": set()}
     if sdk_runtime is None:
-        stage_worker(ROOT/"build/native"/("optimizevdb-worker"+SUFFIX),Path(sys.prefix),app/"native")
+        stage_worker(ROOT/"build/native"/("optimizevdb-worker"+SUFFIX),Path(sys.prefix),app/"native",
+                     origins=origins["app"])
         stage_worker(renderer_dir/("optimizevdb-render-worker"+SUFFIX),renderer_prefix,
-                     app/"renderer",resources=renderer_dir)
+                     app/"renderer",resources=renderer_dir,origins=origins["renderer"])
     else:
         from scripts.sdk_layout import verify
         verify(sdk_runtime)
@@ -195,6 +211,9 @@ def stage_native(app,renderer_dir,renderer_prefix,sdk_runtime=None):
         verify(app/"sdk")
     notices=app/"notices"
     notices.mkdir()
+    if sdk_runtime is None:
+        (notices/"native-conda-origins.json").write_text(
+            json.dumps({key: sorted(value) for key,value in origins.items()}, indent=2)+"\n", encoding="utf-8")
     if sdk_runtime is not None:
         shutil.copy2(app/"sdk/sdk-runtime.json",notices/"sdk-runtime.json")
         for source in (ROOT/"sdk/sources.json",ROOT/"sdk/vcpkg.json",ROOT/"build/sdk/deps/vcpkg/status"):

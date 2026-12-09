@@ -12,6 +12,9 @@ on:
       rc_tag:
         type: string
         default: ''
+      generated_policy:
+        type: boolean
+        default: false
 env:
   PIXI_LOCKED: 'true'
 permissions:
@@ -39,6 +42,11 @@ jobs:
       cache_hit: ${{ steps.runtime-cache.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: inputs.generated_policy == true
+        with:
+          name: rc-auto-policy
+          path: packaging/rc-compliance
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           pixi-version: v0.86.0
@@ -125,7 +133,7 @@ jobs:
           hash=$(pixi run -e cross-build python -m scripts.cross_windows archive)
           [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
           echo "sha256=$hash" >> "$GITHUB_OUTPUT"
-          echo "name=windows-cross-${{ steps.identity.outputs.key }}-attempt-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+          echo "name=windows-cross-${{ steps.identity.outputs.key }}-attempt-${{ github.run_attempt }}${{ inputs.rc_tag != '' && '-rc' || '' }}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: env.SDK_STAGE == 'full'
         with:
@@ -137,7 +145,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-cross-build-report-attempt-${{ github.run_attempt }}
+          name: windows-cross-build-report-attempt-${{ github.run_attempt }}${{ inputs.rc_tag != '' && '-rc' || '' }}
           path: |
             build/windows-cross-gates.json
             build/sdk-cross-win64/toolchain-build.json
@@ -164,6 +172,11 @@ jobs:
       RC_TAG: ${{ inputs.rc_tag }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: inputs.generated_policy == true
+        with:
+          name: rc-auto-policy
+          path: packaging/rc-compliance
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           pixi-version: v0.86.0
@@ -214,7 +227,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-cross-qualification-attempt-${{ github.run_attempt }}
+          name: windows-cross-qualification-attempt-${{ github.run_attempt }}${{ inputs.rc_tag != '' && '-rc' || '' }}
           path: |
             build/cross-qualified.json
             build/cross-windows/cross-manifest.json
@@ -225,6 +238,7 @@ jobs:
             dist/release-inventory.json
             dist/observed-notices.zip
             dist/audit-provenance.json
+            dist/audit-recipes.zip
             dist/OptimizeVDB/notices/*.json
             pixi.lock
           if-no-files-found: warn

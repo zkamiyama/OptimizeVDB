@@ -8,9 +8,11 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import subprocess
+import shutil
 import time
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 import zipfile
 
 from scripts import release_compliance as c
@@ -23,6 +25,12 @@ SOURCE_HOSTS = frozenset({
     "download.gnome.org", "www.freedesktop.org", "gitlab.freedesktop.org",
     "gitlab.com", "sourceforge.net", "downloads.sourceforge.net",
     "www.openssl.org", "www.python.org", "www.kernel.org", "www.x.org",
+    "ffmpeg.org", "www.ffmpeg.org", "download.savannah.gnu.org", "savannah.gnu.org",
+    "download.savannah.nongnu.org", "download.osgeo.org", "ftp.fau.de",
+    "download.kde.org", "curl.se", "libjpeg-turbo.org", "www.mpg123.de",
+    "xorg.freedesktop.org", "gitlab.gnome.org", "www.videolan.org", "code.videolan.org",
+    "download.videolan.org", "bitbucket.org", "www.cairographics.org",
+    "cairographics.org", "download.sourceforge.net", "ftp.osuosl.org", "mirrors.ocf.berkeley.edu",
 })
 MAX_SOURCE_BYTES = 2 * 1024**3
 TOTAL_SOURCE_BYTES = 8 * 1024**3
@@ -62,6 +70,26 @@ def checked_evidence(directory, expected_inputs=None):
         c.require(provenance.get("runner") == review["runner"] and provenance.get("schema") == 1
                   and provenance.get("inventory_sha256") == record["inventory_sha256"],
                   "Package provenance does not match inventory")
+    recipes_sha = provenance.get("recipe_archive_sha256")
+    if recipes_sha:
+        c.require(report.get("audit_recipes_sha256") == recipes_sha, "Recipe archive is not bound to installer report")
+        recipe_archive = directory / "dist/audit-recipes.zip"
+        c.require(recipe_archive.is_file() and c.digest(recipe_archive) == recipes_sha,
+                  "Recipe archive digest differs or is missing")
+        expected = {}
+        for key, item in provenance["conda"].items():
+            _, label, name = key.split(":")
+            for relative, sha in item.get("captured_recipe_files", {}).items():
+                path = f"{label}/{name}/{relative}"
+                c.relative_path(path)
+                c.require(sha == item["recipe_files"][relative], "Recipe digest differs from package")
+                expected[path] = sha
+        with zipfile.ZipFile(recipe_archive) as archive:
+            c.require(len(archive.namelist()) == len(expected) and set(archive.namelist()) == set(expected),
+                      "Recipe archive coverage differs")
+            for name, sha in expected.items():
+                c.require(hashlib.sha256(archive.read(name)).hexdigest() == sha,
+                          f"Recipe digest differs: {name}")
     return record, report, provenance
 
 
@@ -122,9 +150,11 @@ def classify(key, item, review, notices, provenance, ports):
         declared = ports.get(key, {}).get("license")
     if key.startswith("wheel:"):
         declared = wheel.get("license_expression") or wheel.get("license")
-    if isinstance(declared, str) and declared in c.NOTICE_ONLY:
+    from scripts.license_rules import license_choices
+    choices = license_choices(declared)
+    if choices and choices["obligation"] == "notice":
         status = "notice-only-candidate"
-    elif re.search(r"\b(?:A?GPL|LGPL)-", str(declared), re.I):
+    elif choices and choices["obligation"] == "source":
         status = "source-or-license-choice-required"
     elif not declared:
         status = "license-evidence-required"
@@ -162,7 +192,7 @@ def classify(key, item, review, notices, provenance, ports):
             requirements.append("observed wheel license files lack a named GPL/LGPL text")
     elif status == "source-or-license-choice-required":
         requirements.append("exact corresponding source or verified alternative license choice")
-    if "LGPL" in str(declared).upper() or key.startswith(("wheel:pyside", "wheel:shiboken")):
+    if "LGPL" in str((choices or {}).get("selected", declared)).upper() or key.startswith(("wheel:pyside", "wheel:shiboken")):
         requirements.append("verify replacement/relinking and installation instructions")
     if key.startswith("conda:") and status != "windows-test-environment-candidate":
         requirements.append("confirm bundled/embedded attribution; basename match is not proof")
@@ -170,79 +200,244 @@ def classify(key, item, review, notices, provenance, ports):
         status = "license-evidence-required"
     return {"component": key, "name": item["name"],
             "version": item.get("version") or item.get("revision") or item.get("sha"),
-            "declared_license": declared, "status": status, "notice_sha256": notices,
+            "declared_license": declared, "license_choice": choices, "status": status, "notice_sha256": notices,
             "requirements": requirements, "possible_payload_files": evidence.get("possible_payload_files", []),
+            "owned_input_files": evidence.get("owned_input_files"),
+            "package_file_roles": evidence.get("package_file_roles"),
             "conda_provenance": evidence.get("status"), "wheel_metadata": wheel or None,
             "vcpkg_provenance": ports.get(key),
             "auto_update_candidate": status == "notice-only-candidate"
                 and key.startswith("conda:") and bool(notices)}
 
 
-def approved_source_url(url):
-    p = urlparse(url)
-    return p.scheme == "https" and p.netloc in SOURCE_HOSTS and not p.fragment
+def approved_source_url(url, *, sourceforge_mirror=False):
+    try:
+        p = urlparse(url)
+        return (p.scheme == "https" and not p.username and not p.password
+                and not p.port and not p.fragment
+                and (p.hostname in SOURCE_HOSTS or (sourceforge_mirror and
+                     re.fullmatch(r"[a-z0-9-]+\.dl\.sourceforge\.net", p.hostname or ""))))
+    except ValueError:
+        return False
 
 
 def source_recipe(evidence):
-    """Parse only rendered package metadata, never execute recipes or Jinja."""
+    """Consume exact rendered metadata; never execute recipes or Jinja."""
     if evidence.get("status") != "exact-prefix-record" or not evidence.get("rendered_recipe"):
         return [], "exact rendered recipe missing"
     import yaml
-    raw = evidence["rendered_recipe"]
-    if "{{" in raw or "{%" in raw:
-        return [], "unrendered recipe"
     try:
-        recipe = yaml.safe_load(raw)
+        doc = yaml.safe_load(evidence["rendered_recipe"])
     except yaml.YAMLError:
         return [], "unparseable recipe"
-    sources = recipe.get("source") if isinstance(recipe, dict) else None
+    if not isinstance(doc, dict):
+        return [], "invalid recipe"
+    nested = doc.get("recipe")
+    recipe = nested if isinstance(nested, dict) else doc
+    sources = doc.get("finalized_sources") or recipe.get("source")
+    parent_recipe = False
+    if not sources and evidence.get("parent_recipe"):
+        try:
+            parent = yaml.safe_load(evidence["parent_recipe"])
+            sources = parent.get("source") if isinstance(parent, dict) else None
+            parent_recipe = True
+        except yaml.YAMLError:
+            return [], "unparseable parent recipe"
     sources = [sources] if isinstance(sources, dict) else sources
+    cache_sources = doc.get("finalized_cache_sources") or []
+    cache_sources = [cache_sources] if isinstance(cache_sources, dict) else cache_sources
+    if not isinstance(cache_sources, list):
+        return [], "unsupported finalized cache sources"
+    if isinstance(sources, list):
+        sources = cache_sources + sources
+    elif sources is None and cache_sources:
+        sources = cache_sources
     if not isinstance(sources, list) or not sources:
         return [], "no explicit source archives"
     records = []
     for source in sources:
         if not isinstance(source, dict):
             return [], "unsupported source entry"
-        urls = source.get("url")
-        urls = [urls] if isinstance(urls, str) else urls
-        hashes = {key: source[key] for key, count in (("sha256", 64), ("sha512", 128))
-                  if isinstance(source.get(key), str) and re.fullmatch("[a-f0-9]{" + str(count) + "}", source[key])}
-        if not isinstance(urls, list) or not hashes:
-            return [], "source not pinned by SHA-256/SHA-512"
-        urls = [u for u in urls if isinstance(u, str) and approved_source_url(u)
-                and urlparse(u).path.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2"))]
-        if not urls:
-            return [], "source origin/format requires explicit review"
+        if any(marker in json.dumps(source) for marker in ("{{", "{%")):
+            return [], "unrendered source entry"
         patches = source.get("patches") or []
-        folder = source.get("folder")
+        folder = source.get("target_directory", source.get("folder"))
         if (not isinstance(patches, list) or not all(isinstance(p, str) for p in patches)
                 or (folder is not None and not isinstance(folder, str))):
             return [], "unsupported recipe patch/folder format"
-        records.append({"urls": urls, "hashes": hashes, "patches": patches, "folder": folder})
+        try:
+            for name in patches:
+                c.relative_path(name)
+            if folder and folder != ".":
+                c.relative_path(folder)
+        except RuntimeError:
+            return [], "unsafe recipe patch/folder path"
+        if parent_recipe:
+            patches = ["parent/" + p for p in patches]
+        git_url = source.get("git", source.get("git_url"))
+        revision = source.get("rev", source.get("git_rev"))
+        if git_url:
+            if (not isinstance(git_url, str) or not approved_source_url(git_url)
+                    or not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+                return [], "git source does not identify an exact commit"
+            records.append({"git": git_url, "revision": revision, "patches": patches, "folder": folder})
+            continue
+        if "path" in source:
+            name = source["path"]
+            if not isinstance(name, str):
+                return [], "unsupported local source"
+            try:
+                c.relative_path(name)
+            except RuntimeError:
+                return [], "local source outside captured recipe"
+            if parent_recipe:
+                name = "parent/" + name
+            files = evidence.get("captured_recipe_files", {})
+            if not any(p == name or p.startswith(name + "/") for p in files):
+                return [], "local recipe source not captured"
+            records.append({"local": name, "patches": patches, "folder": folder})
+            continue
+        urls = source.get("url")
+        urls = [urls] if isinstance(urls, str) else urls
+        hashes = {key: source[key] for key, count in (("sha256", 64), ("sha512", 128), ("md5", 32))
+                  if isinstance(source.get(key), str) and re.fullmatch("[a-f0-9]{" + str(count) + "}", source[key])}
+        if not isinstance(urls, list) or not hashes:
+            return [], "source not pinned by a package-recipe digest"
+        allowed = []
+        for url in urls:
+            if not isinstance(url, str):
+                continue
+            p = urlparse(url)
+            if p.scheme == "http":
+                url = urlunparse(p._replace(scheme="https"))
+            if approved_source_url(url) and urlparse(url).path.lower().endswith(
+                    (".zip", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")):
+                allowed.append(url)
+        if not allowed:
+            return [], "source origin/format requires explicit review"
+        records.append({"urls": allowed, "hashes": hashes, "patches": patches, "folder": folder})
     return records, None
+
+
+def is_sourceforge(url):
+    return urlparse(url).hostname in {"sourceforge.net", "downloads.sourceforge.net", "download.sourceforge.net"}
 
 
 class SourceRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not approved_source_url(newurl):
+        origin = getattr(req, "ovdb_sourceforge", False) or is_sourceforge(req.full_url)
+        if not approved_source_url(newurl, sourceforge_mirror=origin):
             raise ValueError("Unreviewed source redirect")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected.ovdb_sourceforge = origin
+        return redirected
 
 
-def check_source(source, budget, deadline=None):
-    """Hash actual source bytes, without publishing or executing the archive."""
+def collect_git_source(source, budget, deadline, output):
+    """Archive exactly the recorded source commit. Never run a source script."""
+    url, revision = source["git"], source["revision"]
+    if not approved_source_url(url) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        return {"status": "source-download-unverified", "errors": ["invalid git identity"]}
+    try:
+        with tempfile.TemporaryDirectory(prefix="ovdb-audit-git-") as temp:
+            repo = Path(temp) / "repo"
+            repo.mkdir()
+            def git(*args):
+                seconds = 180 if deadline is None else min(180, max(1, deadline - time.monotonic()))
+                return subprocess.check_output(["git", "-C", str(repo), "-c", "protocol.file.allow=never",
+                    "-c", "protocol.ext.allow=never", *args], stderr=subprocess.STDOUT,
+                    timeout=seconds)
+            git("init", "-q")
+            git("fetch", "--depth=1", "--no-tags", url, revision)
+            if git("rev-parse", "FETCH_HEAD").decode().strip() != revision:
+                raise ValueError("source commit mismatch")
+            if any(line.startswith(b"160000 ") for line in git("ls-tree", "-r", revision).splitlines()):
+                # A git archive alone omits submodule source. Do not call it
+                # complete. Use a publisher's full source tarball instead.
+                raise ValueError("git source contains submodules; full source archive required")
+            archive = Path(temp) / "source.tar.gz"
+            git("archive", "--format=tar.gz", "--prefix=source/", "-o", str(archive), revision)
+            size = archive.stat().st_size
+            budget[0] -= size
+            if not size or size > MAX_SOURCE_BYTES or budget[0] < 0:
+                raise ValueError("source archive exceeds audit budget")
+            sha = c.digest(archive)
+            result = {"status": "git-commit-verified", "git": url, "revision": revision,
+                      "sha256": sha, "bytes": size}
+            if output is not None:
+                output.mkdir(parents=True, exist_ok=True)
+                name = "source-reviewed-" + sha + ".tar.gz"
+                shutil.copyfile(archive, output / name)
+                result["asset"] = name
+            return result
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"status": "source-download-unverified", "errors": [f"{url}@{revision}: {exc}"]}
+
+
+def qt_official_sha256(url):
+    """Read a publisher checksum, never treat a locally computed hash as a pin."""
+    if urlparse(url).hostname != "download.qt.io":
+        return None
+    opener = urllib.request.build_opener(SourceRedirect())
+    for suffix in (".sha256", ".mirrorlist"):
+        try:
+            with opener.open(url + suffix, timeout=30) as response:
+                text = response.read(512 * 1024 + 1).decode("utf-8")
+            if len(text) > 512 * 1024:
+                continue
+            if suffix == ".sha256":
+                match = re.fullmatch(r"\s*([a-fA-F0-9]{64})(?:\s+\*?[^\r\n]+)?\s*", text)
+            else:
+                match = re.search(r"(?i)SHA[- ]?256(?:\s*Sum)?\s*[:=]\s*(?:<[^>]+>\s*)*([a-f0-9]{64})\b", text)
+            if match:
+                return match.group(1).lower()
+        except (OSError, UnicodeError, ValueError):
+            pass
+    return None
+
+
+def qt_wheel_sources(item):
+    """Resolve the exact upstream Qt/PySide source archives for a PyPI wheel."""
+    version = item.get("version", "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        return [], "unsupported Qt wheel version"
+    series = ".".join(version.split(".")[:2])
+    urls = [
+        f"https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-{version}-src/pyside-setup-everywhere-src-{version}.tar.xz",
+        f"https://download.qt.io/archive/qt/{series}/{version}/single/qt-everywhere-src-{version}.tar.xz",
+    ]
+    records = []
+    for url in urls:
+        sha = qt_official_sha256(url)
+        if not sha:
+            return [], f"Official Qt source SHA-256 unavailable: {url}"
+        records.append({"urls": [url], "hashes": {"sha256": sha}, "patches": [], "folder": None})
+    return records, None
+
+
+def check_source(source, budget, deadline=None, output=None):
+    """Collect verified archives; a digest does not establish source completeness."""
+    if "local" in source:
+        return {"status": "recipe-local-source", "path": source["local"]}
+    if "git" in source:
+        return collect_git_source(source, budget, deadline, output)
     opener = urllib.request.build_opener(SourceRedirect())
     errors = []
     for url in source["urls"]:
+        temp = None
         try:
             if deadline is not None and time.monotonic() >= deadline:
                 raise ValueError("total audit time budget exhausted")
             if budget[0] <= 0:
                 raise ValueError("total audit download budget exhausted")
+            strong = "sha256" in source["hashes"] or "sha512" in source["hashes"]
             digests = {key: hashlib.new(key) for key in set(source["hashes"]) | {"sha256"}}
             size = 0
+            if output is not None:
+                output.mkdir(parents=True, exist_ok=True)
+                temp = tempfile.NamedTemporaryFile(dir=output, prefix=".incoming-", delete=False)
             with opener.open(url, timeout=45) as response:
-                if not approved_source_url(response.geturl()):
+                if not approved_source_url(response.geturl(), sourceforge_mirror=is_sourceforge(url)):
                     raise ValueError("unreviewed final source origin")
                 while chunk := response.read(1024 * 1024):
                     if deadline is not None and time.monotonic() >= deadline:
@@ -253,12 +448,32 @@ def check_source(source, budget, deadline=None):
                         raise ValueError("audit source size/budget exceeded")
                     for stream in digests.values():
                         stream.update(chunk)
+                    if temp is not None:
+                        temp.write(chunk)
             result = {key: stream.hexdigest() for key, stream in digests.items()}
             if not size or any(result[key] != value for key, value in source["hashes"].items()):
                 raise ValueError("source digest mismatch")
-            return {"status": "archive-hash-verified", "url": url, "bytes": size, "sha256": result["sha256"]}
-        except (OSError, ValueError) as exc:
+            report = {"status": "archive-hash-verified" if strong else "legacy-md5-verified",
+                      "url": url, "bytes": size, "sha256": result["sha256"]}
+            if temp is not None:
+                import tarfile
+                temp.close()
+                path = Path(temp.name)
+                if not (zipfile.is_zipfile(path) or tarfile.is_tarfile(path)):
+                    raise ValueError("downloaded input is not a supported archive")
+                suffix = next(s for s in (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".zip")
+                              if urlparse(url).path.lower().endswith(s))
+                suffix = {".tgz": ".tar.gz", ".txz": ".tar.xz", ".tbz2": ".tar.bz2"}.get(suffix, suffix)
+                name = "source-reviewed-" + result["sha256"] + suffix
+                path.replace(output / name)
+                report["asset"] = name
+            return report
+        except (OSError, ValueError, StopIteration) as exc:
             errors.append(f"{url}: {exc}")
+        finally:
+            if temp is not None:
+                temp.close()
+                Path(temp.name).unlink(missing_ok=True)
     return {"status": "source-download-unverified", "errors": errors}
 
 
@@ -286,6 +501,8 @@ def pypi_sources(item):
         if (f.get("packagetype") == "sdist" and approved_source_url(url)
                 and isinstance(sha, str) and re.fullmatch("[a-f0-9]{64}", sha)):
             sources.append({"urls": [url], "hashes": {"sha256": sha}, "patches": [], "folder": None})
+    if not sources and name.lower().replace("_", "-") in {"pyside6-essentials", "shiboken6"}:
+        return qt_wheel_sources(item)
     return sources, None if sources else "no sdist in exact PyPI release; upstream build evidence required"
 
 
@@ -295,6 +512,9 @@ def audit(directories, output, registry=None, fetch=False, root=c.ROOT, historic
     records, source_cache = {}, {}
     budget = [TOTAL_SOURCE_BYTES]
     deadline = time.monotonic() + 25 * 60
+    # Keep actual verified source material (not just a hash) locally until the
+    # audit has a complete publication plan. Deduplicate by source digest.
+    source_output = output / "source-candidates" if fetch else None
     for directory in directories:
         record, report, provenance = checked_evidence(directory, expected)
         review = record["review"]
@@ -304,25 +524,34 @@ def audit(directories, output, registry=None, fetch=False, root=c.ROOT, historic
         rows = []
         for key, item in sorted(review["components"].items()):
             row = classify(key, item, review, component_notices(review, key), provenance, ports)
-            if row["status"] == "source-or-license-choice-required" and key.startswith("conda:"):
+            if (row["status"] in {"source-or-license-choice-required", "specific-terms-review"}
+                    and key.startswith("conda:") and runner != "windows-2022"):
                 evidence = provenance.get("conda", {}).get(key, {})
                 sources, error = source_recipe(evidence)
                 row["source_candidates"], row["source_plan_error"] = sources, error
                 row["recipe_files"] = evidence.get("recipe_files", {})
-                if fetch and (row["possible_payload_files"] or key.endswith(
-                        (":pyside6", ":qt6-main", ":pyinstaller", ":pyinstaller-hooks-contrib"))):
+                if fetch and (row.get("owned_input_files") or
+                        (row.get("owned_input_files") is None and row["possible_payload_files"]) or
+                        key.endswith((":pyside6", ":qt6-main", ":pyinstaller", ":pyinstaller-hooks-contrib", ":openusd"))):
                     for source in sources:
                         identity = c.canonical_digest(source)
                         if identity not in source_cache:
-                            source_cache[identity] = check_source(source, budget, deadline)
+                            source_cache[identity] = check_source(source, budget, deadline, source_output)
                         source["verification"] = source_cache[identity]
+            if fetch and key in {"source:openvdb", "source:openusd"}:
+                source = {"git": item["url"], "revision": item["sha"], "patches": [], "folder": None}
+                identity = c.canonical_digest(source)
+                if identity not in source_cache:
+                    source_cache[identity] = check_source(source, budget, deadline, source_output)
+                source["verification"] = source_cache[identity]
+                row["source_candidates"] = [source]
             if fetch and key.startswith("wheel:"):
                 sources, error = pypi_sources(item)
                 row["source_candidates"], row["source_plan_error"] = sources, error
                 for source in sources:
                     identity = c.canonical_digest(source)
                     if identity not in source_cache:
-                        source_cache[identity] = check_source(source, budget, deadline)
+                        source_cache[identity] = check_source(source, budget, deadline, source_output)
                     source["verification"] = source_cache[identity]
                 if key in {"wheel:pyside6-essentials", "wheel:shiboken6"}:
                     version = item["version"]
@@ -357,6 +586,11 @@ def audit(directories, output, registry=None, fetch=False, root=c.ROOT, historic
               "source_downloads": list(source_cache.values()),
               "note": "Candidate triage and archive hashes are not legal clearance or complete corresponding source proof."}
     c.write(output / "audit.json", result)
+    if fetch and not historical:
+        from scripts.auto_release_policy import compile_policy
+        automatic = compile_policy(directories, result, output, root)
+        result["automatic_policy"] = automatic
+        c.write(output / "audit.json", result)
     lines = ["# Redistribution audit", "", f"Release gate: {approval}", "",
              "| Platform | Candidates | Notices | Notice-only candidates | Source/license choice | Other |",
              "| --- | ---: | ---: | ---: | ---: | ---: |"]
@@ -366,8 +600,12 @@ def audit(directories, output, registry=None, fetch=False, root=c.ROOT, historic
         source = counts.get("source-or-license-choice-required", 0)
         lines.append(f"| {runner} | {data['candidate_count']} | {data['notice_count']} | {simple} | {source} | "
                      f"{data['candidate_count'] - simple - source} |")
+    if "automatic_policy" in result:
+        auto = result["automatic_policy"]
+        lines += ["", f"Automatic policy: {auto['status']}; unresolved: {len(auto['blockers'])}",
+                  "See auto-policy-blockers.json for exact remaining exceptions."]
     lines += ["", "See audit.json for exact component versions, observed notices and unresolved obligations.",
-              "No release approval is created by this job.",
+              "A complete automatic policy is emitted only when all required evidence is available.",
               f"Source downloads verified: {sum(d['status'] == 'archive-hash-verified' for d in source_cache.values())} "
               f"of {len(source_cache)} attempted."]
     (output / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

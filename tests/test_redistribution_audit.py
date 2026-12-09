@@ -153,3 +153,70 @@ def test_current_evidence_requires_provenance_binding(tmp_path):
     path.write_text("{}")
     with pytest.raises(RuntimeError, match="provenance digest"):
         a.checked_evidence(tmp_path, "x")
+
+
+@pytest.mark.parametrize("expression,expected,obligation", [
+    ("BSD-3-Clause OR GPL-2.0-only", "BSD-3-Clause", "notice"),
+    ("MIT AND Zlib", "MIT AND Zlib", "notice"),
+    ("GPL-2.0-only OR FTL", "FTL", "notice"),
+    ("(MIT OR GPL-3.0-only) AND LGPL-3.0-only", "LGPL-3.0-only AND MIT", "source"),
+    ("GPL-3.0-only WITH GCC-exception-3.1", "GPL-3.0-only WITH GCC-exception-3.1", "source"),
+])
+def test_spdx_choice(expression, expected, obligation):
+    from scripts.license_rules import license_choices
+    assert license_choices(expression)["selected"] == expected
+    assert license_choices(expression)["obligation"] == obligation
+
+
+@pytest.mark.parametrize("expression", ["MIT AND LicenseRef-Unknown", "MIT OR", "GPL-2.0-only",
+                                        "MIT WITH Unknown-exception", "(MIT AND BSD-3-Clause"])
+def test_unknown_or_invalid_expression_is_not_accepted(expression):
+    from scripts.license_rules import license_choices
+    assert license_choices(expression) is None
+
+
+def test_rattler_finalized_sources_use_actual_commit_and_resolved_recipe():
+    pytest.importorskip("yaml")
+    evidence = {"status": "exact-prefix-record", "rendered_recipe": """
+recipe:
+  source:
+    - git: https://github.com/example/source
+      rev: refs/tags/v1.0
+  build:
+    script: 'echo {{ignored}}'
+finalized_sources:
+  - git: https://github.com/example/source
+    rev: 0123456789012345678901234567890123456789
+  - url: https://ffmpeg.org/releases/ffmpeg-1.tar.gz
+    sha256: """ + "a" * 64 + "\n"}
+    sources, error = a.source_recipe(evidence)
+    assert error is None
+    assert sources[0]["revision"] == "0123456789012345678901234567890123456789"
+    assert sources[1]["hashes"] == {"sha256": "a" * 64}
+
+
+def test_legacy_md5_is_not_strong_source_approval():
+    pytest.importorskip("yaml")
+    evidence = {"status": "exact-prefix-record", "rendered_recipe":
+        "source:\n  url: https://ftp.fau.de/qtproject/example.tar.xz\n  md5: " + "a"*32}
+    result, error = a.source_recipe(evidence)
+    assert error is None and result[0]["hashes"] == {"md5": "a"*32}
+
+
+def test_sourceforge_mirror_is_scoped():
+    url = "https://netix.dl.sourceforge.net/project/example/example.tar.gz"
+    assert not a.approved_source_url(url)
+    assert a.approved_source_url(url, sourceforge_mirror=True)
+    for bad in ("https://netix.dl.sourceforge.net.evil.test/a", "http://netix.dl.sourceforge.net/a",
+                "https://user@netix.dl.sourceforge.net/a", "https://netix.dl.sourceforge.net:8080/a"):
+        assert not a.approved_source_url(bad, sourceforge_mirror=True)
+
+
+def test_qt_exact_official_source_names(monkeypatch):
+    monkeypatch.setattr(a, "qt_official_sha256", lambda url: "c"*64)
+    sources, error = a.qt_wheel_sources({"version": "6.12.0"})
+    assert error is None
+    assert sources[0]["urls"][0].endswith("/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz")
+    assert sources[1]["urls"][0].endswith("/6.12/6.12.0/single/qt-everywhere-src-6.12.0.tar.xz")
+    monkeypatch.setattr(a, "qt_official_sha256", lambda url: None)
+    assert a.qt_wheel_sources({"version": "6.12.0"})[1]
