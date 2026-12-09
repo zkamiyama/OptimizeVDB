@@ -16,6 +16,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  audit-tests:
+    uses: ./.github/workflows/audit-tests.yml
   build-and-test:
     strategy:
       fail-fast: false

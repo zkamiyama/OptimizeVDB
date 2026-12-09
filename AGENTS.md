@@ -68,3 +68,5 @@
   Verify each actual installer against the original CI package report and
   Git commit. Never mark a draft public, bypass corresponding-source checks,
   or represent a private technical preview as a publicly cleared RC.
+
+- The redistribution auditor uses the isolated Python environment pinned in `requirements-audit.txt`. Keep YAML-dependent tests in `audit_tests/`, which is mandatory in both ordinary CI and the early installer/RC gate, not in the default Pixi application suite (`pytest.ini`). Do not use `importorskip` or silently install audit dependencies into the packaged application. Changes to audit logic must pass the isolated suite before native builds; the actual redistribution evidence audit remains mandatory.

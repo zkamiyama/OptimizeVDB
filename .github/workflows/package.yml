@@ -2,7 +2,7 @@ name: Development installer smoke
 on:
   push:
     branches-ignore: [main]
-    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'scripts/release_compliance.py', 'scripts/redistribution_audit.py', 'scripts/audit_provenance.py', 'sdk/**', 'patches/**', 'scripts/patches.py', '.github/workflows/patches.yml', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/system_vc.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['tests/**', 'audit_tests/**', 'pytest.ini', 'requirements-audit.txt', '.github/workflows/audit-tests.yml', 'scripts/auto_release_policy.py', 'scripts/license_rules.py', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'scripts/release_compliance.py', 'scripts/redistribution_audit.py', 'scripts/audit_provenance.py', 'sdk/**', 'patches/**', 'scripts/patches.py', '.github/workflows/patches.yml', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/system_vc.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -23,18 +23,20 @@ concurrency:
   group: package-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  audit-tests:
+    uses: ./.github/workflows/audit-tests.yml
   patches:
     uses: ./.github/workflows/patches.yml
   # Exactly one Windows CPU path, shared by ordinary development and RC gates.
   windows-cross:
-    needs: patches
+    needs: [patches, audit-tests]
     uses: ./.github/workflows/native-sdk.yml
     with:
       rc_tag: ${{ inputs.rc_tag }}
       generated_policy: ${{ inputs.generated_policy || false }}
       prepare_rc_policy: ${{ inputs.prepare_rc_policy || false }}
   package:
-    needs: patches
+    needs: [patches, audit-tests]
     strategy:
       fail-fast: false
       matrix:
@@ -193,9 +195,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install isolated audit YAML parser
-        run: python -m pip install --disable-pip-version-check PyYAML==6.0.3 pytest==8.4.2
+        run: python -m pip install --disable-pip-version-check -r requirements-audit.txt
       - name: Verify review policy, renewal and source candidate logic
-        run: python -m pytest -q tests/test_redistribution_audit.py tests/test_release_compliance.py tests/test_rc_release.py tests/test_auto_release_policy.py
+        run: python -m pytest -q audit_tests tests/test_redistribution_audit.py tests/test_release_compliance.py tests/test_rc_release.py tests/test_auto_release_policy.py
       - uses: actions/download-artifact@v4
         with:
           pattern: package-report-*

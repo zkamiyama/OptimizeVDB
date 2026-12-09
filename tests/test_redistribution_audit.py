@@ -81,20 +81,6 @@ def test_automatic_notice_only_renewal(tmp_path, monkeypatch):
         c.load_policy(root)
 
 
-def test_recipe_is_data_and_requires_exact_source_hash():
-    pytest.importorskip("yaml")
-    evidence = {"status": "exact-prefix-record", "rendered_recipe":
-                "source:\n  url: https://github.com/example/source/archive/v1.tar.gz\n  sha256: " + "a" * 64 + "\n"}
-    sources, error = a.source_recipe(evidence)
-    assert error is None and sources[0]["hashes"]["sha256"] == "a" * 64
-    evidence["rendered_recipe"] = "source:\n  url: http://localhost/private.tar.gz\n  sha256: " + "a" * 64
-    assert a.source_recipe(evidence)[1]
-    evidence["rendered_recipe"] = "source:\n  git_url: https://github.com/example/source.git\n  git_rev: main"
-    assert a.source_recipe(evidence)[1]
-    evidence["rendered_recipe"] = "source:\n  url: {{ bad }}"
-    assert a.source_recipe(evidence)[1]
-
-
 def test_evidence_rejects_changed_notice(tmp_path):
     dist = tmp_path / "dist"
     dist.mkdir()
@@ -175,34 +161,6 @@ def test_unknown_or_invalid_expression_is_not_accepted(expression):
     assert license_choices(expression) is None
 
 
-def test_rattler_finalized_sources_use_actual_commit_and_resolved_recipe():
-    pytest.importorskip("yaml")
-    evidence = {"status": "exact-prefix-record", "rendered_recipe": """
-recipe:
-  source:
-    - git: https://github.com/example/source
-      rev: refs/tags/v1.0
-  build:
-    script: 'echo {{ignored}}'
-finalized_sources:
-  - git: https://github.com/example/source
-    rev: 0123456789012345678901234567890123456789
-  - url: https://ffmpeg.org/releases/ffmpeg-1.tar.gz
-    sha256: """ + "a" * 64 + "\n"}
-    sources, error = a.source_recipe(evidence)
-    assert error is None
-    assert sources[0]["revision"] == "0123456789012345678901234567890123456789"
-    assert sources[1]["hashes"] == {"sha256": "a" * 64}
-
-
-def test_legacy_md5_is_not_strong_source_approval():
-    pytest.importorskip("yaml")
-    evidence = {"status": "exact-prefix-record", "rendered_recipe":
-        "source:\n  url: https://ftp.fau.de/qtproject/example.tar.xz\n  md5: " + "a"*32}
-    result, error = a.source_recipe(evidence)
-    assert error is None and result[0]["hashes"] == {"md5": "a"*32}
-
-
 def test_sourceforge_mirror_is_scoped():
     url = "https://netix.dl.sourceforge.net/project/example/example.tar.gz"
     assert not a.approved_source_url(url)
@@ -220,20 +178,6 @@ def test_qt_exact_official_source_names(monkeypatch):
     assert sources[1]["urls"][0].endswith("/6.12/6.12.0/single/qt-everywhere-src-6.12.0.tar.xz")
     monkeypatch.setattr(a, "qt_official_sha256", lambda url: None)
     assert a.qt_wheel_sources({"version": "6.12.0"})[1]
-
-def test_conda_build_split_output_uses_hashed_parent_patch():
-    pytest.importorskip("yaml")
-    patch = "0009-string-h-dont-redeclare-macro-functions.patch"
-    evidence = {"status": "exact-prefix-record",
-                "recipe_name": "meta.yaml",
-                "rendered_recipe": ("source:\n  url: https://ftp.gnu.org/pub/gnu/gettext/gettext-0.25.1.tar.xz\n"
-                                    "  sha256: " + "a" * 64 + "\n  patches:\n    - " + patch + "\n"),
-                "captured_recipe_files": {"parent/" + patch: "b" * 64}}
-    sources, error = a.source_recipe(evidence, "macos-15")
-    assert error is None
-    assert sources[0]["patches"] == ["parent/" + patch]
-
-
 
 @pytest.mark.parametrize("version,md5,sha", [
     ("6.11.1", "25d4d1dd74c92b978f164e8f20805985",

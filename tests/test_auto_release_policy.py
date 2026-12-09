@@ -67,22 +67,6 @@ def test_conda_unowned_package_does_not_require_installer_notice(tmp_path):
     assert sources == {}
 
 
-def test_qt_source_recipe_ignores_windows_only_mesa_on_unix():
-    from scripts import redistribution_audit as a
-    import pytest
-    pytest.importorskip("yaml")
-    evidence = {"status": "exact-prefix-record", "rendered_recipe":
-        "source:\n"
-        "  - url: https://ftp.fau.de/qtproject/official_releases/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz\n"
-        "    md5: c15b83ce17cb804cc71ec054afc5c87e\n"
-        "  - url: https://download.qt.io/development_releases/prebuilt/llvmpipe/windows/opengl32sw-64-mesa_12_0_rc2.7z\n"
-        "    sha256: 2a0d2f92c60e0962ef5f6039d3793424c6f39e49ba27ac04a5b21ca4ae012e15\n"
-        "    target_directory: opengl32sw\n"}
-    src, error = a.source_recipe(evidence, "ubuntu-24.04")
-    assert error is None and len(src) == 1
-    assert src[0]["hashes"]["md5"] == "c15b83ce17cb804cc71ec054afc5c87e"
-
-
 def test_qt_official_mirror_list_hash_normalization(monkeypatch):
     from scripts import redistribution_audit as a
     class Response:
@@ -134,40 +118,3 @@ def test_build_only_ports_distinguish_cycles_runtime_headers(name, tmp_path):
     with pytest.raises(ValueError):
         decision_for(candidate, item, "windows-2022", record, {}, {}, tmp_path)
 
-
-def test_freetype_split_notice_requires_exact_parent_source_and_notice(tmp_path):
-    import zipfile
-    from copy import deepcopy
-    from scripts.auto_release_policy import split_freetype_notices
-    key, sibling = "conda:app:libfreetype6", "conda:renderer:freetype"
-    item = {"name": "libfreetype6", "version": "2.15.0", "sha256": "a" * 64,
-            "license": "GPL-2.0-only OR FTL"}
-    other = dict(item, name="freetype", sha256="b" * 64)
-    text = b"The FreeType Project LICENSE\nRedistribution\nCopyright"
-    path = "notices/conda-licenses/renderer/freetype/docs/FTL.TXT"
-    record = {"review": {"runner": "ubuntu-24.04", "components": {key: item, sibling: other},
-                         "observed_license_files": {path: hashlib.sha256(text).hexdigest()}}}
-    recipe = "source:\n  url: https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.gz\n  sha256: " + "c" * 64
-    files = {"parent/meta.yaml": "d" * 64, "parent/build.sh": "e" * 64}
-    provenance = {"conda": {k: {"status": "exact-prefix-record", "package_sha256": p["sha256"],
-                               "rendered_recipe": recipe, "recipe_files": dict(files),
-                               "captured_recipe_files": dict(files)}
-                            for k, p in ((key, item), (sibling, other))}}
-    archive_path = tmp_path / "notices.zip"
-    with zipfile.ZipFile(archive_path, "w") as z:
-        z.writestr(path, text)
-    with zipfile.ZipFile(archive_path) as z:
-        candidate = row(key, item["license"], "license-evidence-required")
-        assert split_freetype_notices(z, candidate, item, record, provenance) == {path: text.decode()}
-        changed = deepcopy(provenance)
-        changed["conda"][sibling]["captured_recipe_files"]["parent/meta.yaml"] = "f" * 64
-        assert not split_freetype_notices(z, candidate, item, record, changed)
-        changed = deepcopy(provenance)
-        changed["conda"][sibling]["rendered_recipe"] = recipe.replace("c" * 64, "f" * 64)
-        assert not split_freetype_notices(z, candidate, item, record, changed)
-        changed = deepcopy(provenance)
-        changed["conda"][sibling]["package_sha256"] = "f" * 64
-        assert not split_freetype_notices(z, candidate, item, record, changed)
-        record["review"]["observed_license_files"][path] = "f" * 64
-        with pytest.raises(RuntimeError, match="Notice differs"):
-            split_freetype_notices(z, candidate, item, record, provenance)
