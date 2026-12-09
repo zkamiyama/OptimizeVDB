@@ -99,3 +99,26 @@ def test_automatic_rc_rejects_stable_or_invalid_base(version, existing):
     from scripts.rc_version import next_rc_tag
     with pytest.raises(ValueError):
         next_rc_tag(version, existing)
+
+
+
+def test_unix_source_manifest_is_bound_to_installer_inventory(tmp_path, monkeypatch):
+    from scripts import native_bundle
+    staged = tmp_path / "dist/OptimizeVDB/native-bundle.json"
+    staged.parent.mkdir(parents=True)
+    c.write(staged, {"key": "a" * 64})
+    expected = c.digest(staged)
+    inventory = {"files": {"native-bundle.json": {"sha256": expected}}}
+    calls = []
+
+    def verify(root, key, digest):
+        calls.append((root, key, digest))
+
+    monkeypatch.setattr(native_bundle, "verify_consumer", verify)
+    assert rc.verified_unix_native_manifest(tmp_path, inventory) == expected
+    assert calls == [(tmp_path / "build/qualified-native", "a" * 64, expected)]
+    with pytest.raises(RuntimeError, match="Missing qualified native manifest"):
+        rc.native_manifest_hash({"files": {}})
+    staged.write_bytes(b"modified")
+    with pytest.raises(RuntimeError, match="differs from installer inventory"):
+        rc.verified_unix_native_manifest(tmp_path, inventory)

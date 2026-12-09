@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from urllib.parse import urlparse
 import urllib.request
 import zipfile
@@ -635,39 +636,80 @@ def archive_tracked(archive, checkout, prefix, trees):
             archive.add(path, arcname=arcname, recursive=False)
 
 
-def cycles_source(runner, output, root=ROOT):
-    require(runner in RUNNERS, "Unknown source platform")
-    checkout = root / "build/cycles-src"
-    pin = (root / "renderer/cycles-pin.txt").read_text().strip()
+# These are the project-owned files copied by renderer/build.py, not
+# tracked upstream files. They are covered by the qualified native input key.
+CYCLES_COPIED_INPUTS = (
+    ("sdk/toolchains/cpu-baseline.cmake", "optimizevdb-cpu-baseline.cmake"),
+    ("renderer/worker.cpp", "src/app/optimizevdb_render_worker.cpp"),
+    ("packaging/windows-utf8.manifest", "src/app/optimizevdb-windows.manifest"),
+    ("renderer/usd_abi_probe.cpp", "src/app/optimizevdb_usd_abi_probe.cpp"),
+)
+
+
+def reconstruct_cycles_checkout(checkout, pin, root):
+    """Source-only replay of the pinned Unix build, without CMake or a compiler."""
+    from scripts import patches
+    patches.checkout_for_check(checkout, "https://github.com/blender/cycles.git", pin)
+    patches.apply_stack(checkout, "cycles")
+    subprocess.run(["git", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+                   cwd=checkout, check=True)
+    for original, copied in CYCLES_COPIED_INPUTS:
+        shutil.copy2(root / original, checkout / copied)
+
+
+def archive_cycles_checkout(checkout, pin, output, runner, root):
+    require(checkout.is_dir() and Path(git(checkout, "rev-parse", "--show-toplevel").strip()).resolve()
+            == checkout.resolve(), "Missing standalone Cycles source checkout")
     require(git(checkout, "rev-parse", "HEAD").strip() == pin, "Cycles source pin mismatch")
     output.mkdir(parents=True, exist_ok=True)
     path = output / f"source-cycles-{runner}.tar.gz"
     trees = {}
     with tarfile.open(path, "w:gz", compresslevel=3) as archive:
         archive_tracked(archive, checkout, "cycles", trees)
-        # renderer/build.py copies these project-owned inputs into the
-        # upstream tree after patching. Include their actual compiled copies.
-        for original, copied in (
-                ("sdk/toolchains/cpu-baseline.cmake", "optimizevdb-cpu-baseline.cmake"),
-                ("renderer/worker.cpp", "src/app/optimizevdb_render_worker.cpp"),
-                ("packaging/windows-utf8.manifest", "src/app/optimizevdb-windows.manifest"),
-                ("renderer/usd_abi_probe.cpp", "src/app/optimizevdb_usd_abi_probe.cpp")):
+        for original, copied in CYCLES_COPIED_INPUTS:
             source = checkout / copied
-            require(source.is_file() and digest(source) == digest(root / original),
+            require(source.is_file() and not source.is_symlink() and digest(source) == digest(root / original),
                     f"Generated Cycles source differs: {copied}")
             archive.add(source, arcname="cycles/" + copied, recursive=False)
     require(trees and path.stat().st_size > 0, "Empty corresponding Cycles source")
+    return path, trees
+
+
+def cycles_source(runner, output, root=ROOT, *, native_manifest_sha256=None):
+    require(runner in RUNNERS, "Unknown source platform")
+    checkout = root / "build/cycles-src"
+    pin = (root / "renderer/cycles-pin.txt").read_text().strip()
+    if checkout.exists():
+        # Cold build: archive the actual patched build checkout, never replace
+        # an existing dirty or wrong-revision tree with a clean reconstruction.
+        path, trees = archive_cycles_checkout(checkout, pin, output, runner, root)
+        origin = "build-checkout"
+    else:
+        # Qualified Unix caches intentionally contain runtime files only.
+        # Reconstruct from the verified native manifest's exact input key;
+        # the RC caller checks the manifest against the installed inventory.
+        require(runner != "windows-2022" and isinstance(native_manifest_sha256, str)
+                and HEX.fullmatch(native_manifest_sha256),
+                "Missing Cycles build checkout and qualified Unix native source identity")
+        with tempfile.TemporaryDirectory(prefix="ovdb-cycles-source-") as tmp:
+            restored = Path(tmp) / "cycles"
+            reconstruct_cycles_checkout(restored, pin, root)
+            path, trees = archive_cycles_checkout(restored, pin, output, runner, root)
+        origin = "qualified-cache-source-replay"
     record = {"runner": runner, "sha": git(root, "rev-parse", "HEAD").strip(),
               "inputs_sha256": canonical_digest(inputs(root)), "trees": trees,
-              "archive_sha256": digest(path)}
+              "archive_sha256": digest(path), "source_origin": origin}
     if runner == "windows-2022":
         cross = root / "build/cross-windows/cross-manifest.json"
         require(read(cross)["producer_sha"] == record["sha"], "Mixed cross source/producer revisions")
         record["cross_manifest_sha256"] = digest(cross)
+    elif native_manifest_sha256 is not None:
+        require(HEX.fullmatch(native_manifest_sha256), "Invalid qualified native manifest SHA-256")
+        record["native_manifest_sha256"] = native_manifest_sha256
     write(output / f"source-cycles-{runner}.json", record)
 
 
-def verify_cycles(runner, directory, candidate, policy, cross=None):
+def verify_cycles(runner, directory, candidate, policy, cross=None, *, native_manifest_sha256=None):
     path = directory / f"source-cycles-{runner}.tar.gz"
     record = read(directory / f"source-cycles-{runner}.json")
     require(record.get("runner") == runner and record.get("sha") == candidate
@@ -677,8 +719,14 @@ def verify_cycles(runner, directory, candidate, policy, cross=None):
             "Missing or mismatched corresponding Cycles source")
     if runner == "windows-2022":
         expected = digest(cross) if isinstance(cross, Path) else cross
-        require(expected and record.get("cross_manifest_sha256") == expected,
+        require(expected and record.get("cross_manifest_sha256") == expected
+                and record.get("source_origin") == "build-checkout",
                 "Windows corresponding source does not match the actual cross artifact")
+    else:
+        require(isinstance(native_manifest_sha256, str) and HEX.fullmatch(native_manifest_sha256)
+                and record.get("native_manifest_sha256") == native_manifest_sha256
+                and record.get("source_origin") in {"build-checkout", "qualified-cache-source-replay"},
+                "Unix corresponding source does not match the installed qualified native manifest")
 
 
 def verify_sources(policy, directory):

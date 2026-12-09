@@ -309,3 +309,90 @@ def test_unix_required_runtime_roles_not_environment_package_names(tmp_path, mon
         record["inventory_sha256"] = c.canonical_digest(record["review"])
         entry["inventory_sha256"] = record["inventory_sha256"]
     assert c.validate_inventory(record, runner, policy)
+
+
+
+@pytest.mark.parametrize("runner", ["ubuntu-24.04", "macos-15"])
+def test_cycles_source_cold_and_cache_only_replay_match(tmp_path, monkeypatch, runner):
+    from scripts import patches
+    root = tmp_path / "project"
+    root.mkdir()
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    for repo in (root, upstream):
+        git(repo, "init", "-q")
+        git(repo, "config", "user.email", "test@example.org")
+        git(repo, "config", "user.name", "test")
+        git(repo, "config", "core.autocrlf", "false")
+    (upstream / "src/app").mkdir(parents=True)
+    (upstream / "src/app/main.cpp").write_bytes(b"upstream\n")
+    git(upstream, "add", ".")
+    git(upstream, "commit", "-qm", "upstream")
+    pin = git(upstream, "rev-parse", "HEAD")
+    for original, _ in c.CYCLES_COPIED_INPUTS:
+        path = root / original
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(original.encode() + b"\n")
+    (root / "renderer/cycles-pin.txt").write_text(pin + "\n", encoding="utf-8")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "project")
+    sha = git(root, "rev-parse", "HEAD")
+    monkeypatch.setattr(c, "inputs", lambda root: {"fixture": "exact"})
+    actual_checkout = patches.checkout_for_check
+
+    def local_checkout(path, url, revision):
+        assert url == "https://github.com/blender/cycles.git"
+        actual_checkout(path, str(upstream), revision)
+
+    def fixture_patch(path, group):
+        assert group == "cycles"
+        (path / "src/app/main.cpp").write_bytes(b"patched\n")
+        git(path, "add", "src/app/main.cpp")
+
+    monkeypatch.setattr(patches, "checkout_for_check", local_checkout)
+    monkeypatch.setattr(patches, "apply_stack", fixture_patch)
+    manifest_hash = "b" * 64
+    policy = {"inputs_sha256": c.canonical_digest(c.inputs(root))}
+    cache = tmp_path / "cache-only"
+    assert not (root / "build/cycles-src").exists()
+    c.cycles_source(runner, cache, root, native_manifest_sha256=manifest_hash)
+    assert not (root / "build/cycles-src").exists()
+    c.verify_cycles(runner, cache, sha, policy, native_manifest_sha256=manifest_hash)
+    with pytest.raises(RuntimeError, match="installed qualified native manifest"):
+        c.verify_cycles(runner, cache, sha, policy, native_manifest_sha256="c" * 64)
+    checkout = root / "build/cycles-src"
+    checkout.parent.mkdir()
+    c.reconstruct_cycles_checkout(checkout, pin, root)
+    (checkout / "private-sdk.lib").write_bytes(b"must not leak")
+    cold = tmp_path / "cold"
+    c.cycles_source(runner, cold, root, native_manifest_sha256=manifest_hash)
+    c.verify_cycles(runner, cold, sha, policy, native_manifest_sha256=manifest_hash)
+    cold_record = c.read(cold / f"source-cycles-{runner}.json")
+    cache_record = c.read(cache / f"source-cycles-{runner}.json")
+    assert cold_record["trees"] == cache_record["trees"]
+    assert cold_record["source_origin"] == "build-checkout"
+    assert cache_record["source_origin"] == "qualified-cache-source-replay"
+
+    def contents(directory):
+        with tarfile.open(directory / f"source-cycles-{runner}.tar.gz") as archive:
+            return {m.name: archive.extractfile(m).read() for m in archive if m.isfile()}
+
+    assert contents(cold) == contents(cache)
+    assert contents(cache)["cycles/src/app/main.cpp"] == b"patched\n"
+    assert "cycles/private-sdk.lib" not in contents(cold)
+    (checkout / "src/app/main.cpp").write_bytes(b"unstaged change\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        c.cycles_source(runner, tmp_path / "dirty", root, native_manifest_sha256=manifest_hash)
+
+
+def test_cycles_cache_replay_requires_unix_native_identity(tmp_path):
+    (tmp_path / "renderer").mkdir()
+    (tmp_path / "renderer/cycles-pin.txt").write_text("a" * 40, encoding="utf-8")
+    for runner, value in (("ubuntu-24.04", None), ("macos-15", "bad"),
+                          ("windows-2022", "b" * 64)):
+        with pytest.raises(RuntimeError, match="Missing Cycles build checkout"):
+            c.cycles_source(runner, tmp_path / "out", tmp_path, native_manifest_sha256=value)

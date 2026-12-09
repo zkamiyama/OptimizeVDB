@@ -144,6 +144,28 @@ def asset_names(tag, runner):
     return names
 
 
+def native_manifest_hash(inventory):
+    marker = inventory["files"].get("native-bundle.json", {})
+    value = marker.get("sha256")
+    require(isinstance(value, str) and compliance.HEX.fullmatch(value),
+            "Missing qualified native manifest in installer inventory")
+    return value
+
+
+def verified_unix_native_manifest(root, inventory):
+    from scripts import native_bundle
+    expected = native_manifest_hash(inventory)
+    staged = root / "dist/OptimizeVDB" / native_bundle.MARKER
+    require(staged.is_file() and sha256(staged) == expected,
+            "Staged qualified native manifest differs from installer inventory")
+    manifest = compliance.read(staged)
+    # This validates the actual cached runtime, real-render proof, full input
+    # key (including patches, generated source and dependency locks), and
+    # manifest bytes; no rebuilding or weaker qualification for cache hits.
+    native_bundle.verify_consumer(root / "build/qualified-native", manifest["key"], expected)
+    return expected
+
+
 def bundle(tag, sha, runner, root=ROOT):
     approval = approval_for(tag, sha, root)
     verify_checkout(sha, root)
@@ -155,8 +177,10 @@ def bundle(tag, sha, runner, root=ROOT):
         for name in source_names(runner):
             shutil.copy2(root / "rc-cross-source" / name, out / name)
     else:
-        compliance.cycles_source(runner, out, root)
-        compliance.verify_cycles(runner, out, sha, approval)
+        inventory = compliance.read(root / "dist/release-inventory.json")
+        native_hash = verified_unix_native_manifest(root, inventory)
+        compliance.cycles_source(runner, out, root, native_manifest_sha256=native_hash)
+        compliance.verify_cycles(runner, out, sha, approval, native_manifest_sha256=native_hash)
 
     notices = root / "dist/OptimizeVDB/notices"
     shutil.copy2(notices / "SBOM.spdx.json", out / f"SBOM-{runner}.spdx.json")
@@ -213,7 +237,9 @@ def verify_evidence(tag, sha, runner, directory, approval, root):
                     and render.get("toolchain_probe") == "passed"
                     and render.get("late_registry_probe") == "passed",
                     "Downloaded Windows cross qualification mismatch")
-        compliance.verify_cycles(runner, directory, sha, approval, cross_hash)
+        native_hash = None if runner == "windows-2022" else native_manifest_hash(inventory)
+        compliance.verify_cycles(runner, directory, sha, approval, cross_hash,
+                                 native_manifest_sha256=native_hash)
 
 
 def assemble(tag, sha, directory, root=ROOT, source_directory=None):
