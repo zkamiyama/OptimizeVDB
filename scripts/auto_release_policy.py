@@ -239,9 +239,10 @@ def decision_for(row, item, runner, record, provenance, texts, sources_dir):
                 raise ValueError("OpenUSD TOST and third-party terms missing")
             choice = {"selected": "LicenseRef-TOST-1.0", "obligation": "source"}
         else:
-            if not any("Pixar" in text or "PIXAR" in text for text in texts.values()):
-                raise ValueError("OpenSubdiv Pixar notice missing")
-            choice = {"selected": "LicenseRef-Pixar", "obligation": "notice"}
+            if not any("TOMORROW OPEN SOURCE TECHNOLOGY LICENSE" in text.upper()
+                       for text in texts.values()):
+                raise ValueError("OpenSubdiv TOST license notice missing")
+            choice = {"selected": "LicenseRef-TOST-1.0", "obligation": "notice"}
     elif key.startswith("conda:renderer:libgl") and item.get("license") == "LicenseRef-libglvnd":
         if not any("redistribution" in text.lower() or "permission" in text.lower()
                    for text in texts.values()):
