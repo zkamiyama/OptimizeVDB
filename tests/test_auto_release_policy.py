@@ -72,12 +72,12 @@ def test_qt_source_recipe_ignores_windows_only_mesa_on_unix():
     import pytest
     pytest.importorskip("yaml")
     evidence = {"status": "exact-prefix-record", "rendered_recipe":
-        "source:\\n"
-        "  - url: https://ftp.fau.de/qtproject/official_releases/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz\\n"
-        "    md5: c15b83ce17cb804cc71ec054afc5c87e\\n"
-        "  - url: https://download.qt.io/development_releases/prebuilt/llvmpipe/windows/opengl32sw-64-mesa_12_0_rc2.7z\\n"
-        "    sha256: 2a0d2f92c60e0962ef5f6039d3793424c6f39e49ba27ac04a5b21ca4ae012e15\\n"
-        "    target_directory: opengl32sw\\n"}
+        "source:\n"
+        "  - url: https://ftp.fau.de/qtproject/official_releases/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz\n"
+        "    md5: c15b83ce17cb804cc71ec054afc5c87e\n"
+        "  - url: https://download.qt.io/development_releases/prebuilt/llvmpipe/windows/opengl32sw-64-mesa_12_0_rc2.7z\n"
+        "    sha256: 2a0d2f92c60e0962ef5f6039d3793424c6f39e49ba27ac04a5b21ca4ae012e15\n"
+        "    target_directory: opengl32sw\n"}
     src, error = a.source_recipe(evidence, "ubuntu-24.04")
     assert error is None and len(src) == 1
     assert src[0]["hashes"]["md5"] == "c15b83ce17cb804cc71ec054afc5c87e"

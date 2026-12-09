@@ -226,8 +226,8 @@ def test_conda_build_split_output_uses_hashed_parent_patch():
     patch = "0009-string-h-dont-redeclare-macro-functions.patch"
     evidence = {"status": "exact-prefix-record",
                 "recipe_name": "meta.yaml",
-                "rendered_recipe": ("source:\\n  url: https://ftp.gnu.org/pub/gnu/gettext/gettext-0.25.1.tar.xz\\n"
-                                    "  sha256: " + "a" * 64 + "\\n  patches:\\n    - " + patch + "\\n"),
+                "rendered_recipe": ("source:\n  url: https://ftp.gnu.org/pub/gnu/gettext/gettext-0.25.1.tar.xz\n"
+                                    "  sha256: " + "a" * 64 + "\n  patches:\n    - " + patch + "\n"),
                 "captured_recipe_files": {"parent/" + patch: "b" * 64}}
     sources, error = a.source_recipe(evidence, "macos-15")
     assert error is None
