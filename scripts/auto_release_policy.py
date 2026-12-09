@@ -82,6 +82,43 @@ def source_assets(row, evidence, source_dir):
     return assets
 
 
+# Reviewed portfiles at the pinned vcpkg revision (including the applied
+# opengl overlay). Changed recipes fail closed until inspected again.
+BUILD_ONLY_PORTFILES = {
+    "boost-uninstall": "eace5c0119f932e2d221c52dbd87d3a1cfe8ccfc",
+    "opengl": "d43ef7e651b1230907d818c1001d64976fd624e0",
+    "opengl-registry": "9a9e9cdd0e61f6b55176f856a574e35c0a32efb9",
+}
+
+
+def reviewed_windows_build_only_port(row, item, runner, record):
+    name = item.get("name")
+    port = row.get("vcpkg_provenance") or {}
+    if (runner != "windows-2022" or name not in BUILD_ONLY_PORTFILES
+            or row["component"] != "vcpkg:" + name
+            or port.get("status") != "matched-port"
+            or port.get("portfile_blob") != BUILD_ONLY_PORTFILES[name]):
+        return False
+    for path in record["review"]["payload_paths"]:
+        p = path.casefold()
+        # Only the known Cycles kernel/util runtime source directories are
+        # allowed to contain headers. These are not vcpkg's SDK include tree.
+        cycles = p.startswith(("sdk/source/kernel/", "sdk/source/util/"))
+        if p.startswith("sdk/") and (
+                p.startswith("sdk/include/") or p.endswith((".lib", ".a", ".obj", ".o"))
+                or (not cycles and p.endswith((".h", ".hpp", ".hxx", ".inl")))):
+            return False
+        # Even an accidentally relocated GL header, registry or CMake helper
+        # must not silently be classified as absent.
+        if (p.rsplit("/", 1)[-1] in {"gl.h", "glu.h", "glext.h", "glcorearb.h",
+                "gl.xml", "glx.xml", "wgl.xml", "reg.py", "opengl32.lib", "glu32.lib",
+                "opengl32.dll", "glu32.dll", "vcpkg-cmake-wrapper.cmake"}
+                or re.search(r"/(?:gl|gles[23]?|glsc2?)/[^/]+\.h$", p)
+                or "/share/opengl/" in p):
+            return False
+    return True
+
+
 def nonbundled(row, item, runner, record, provenance):
     key = row["component"]
     if key == "runtime:vc14":
@@ -96,13 +133,10 @@ def nonbundled(row, item, runner, record, provenance):
         if record["review"]["components"].get("runtime:python") and not any(
                 p.startswith(("_internal/", "Library/", "conda-meta/")) for p in record["review"]["payload_paths"]):
             return {"distribution": "build-only", "reason": "Windows cross-test prefix is not the packaged private runtime"}
-    if key.startswith("vcpkg:") and item.get("name") in {"boost-uninstall", "opengl", "opengl-registry"}:
-        # The Windows source-built SDK stage contains no .lib or header payload.
-        # These vcpkg ports contribute build-time CMake helpers or headers only.
-        if not any(p.startswith("sdk/") and p.lower().endswith((".lib", ".h", ".hpp"))
-                   for p in record["review"]["payload_paths"]):
-            return {"distribution": "build-only", "reason":
-                    "Windows SDK build-only port; no SDK headers or import libraries in installer"}
+    if reviewed_windows_build_only_port(row, item, runner, record):
+        return {"distribution": "build-only", "reason":
+                "Exact reviewed build-only portfile; no port headers, registry, CMake helpers "
+                "or SDK import libraries in installer (Cycles runtime sources are separate)"}
     if key.startswith("conda:") and runner != "windows-2022":
         ev = provenance.get("conda", {}).get(key, {})
         if ev.get("status") == "exact-prefix-record" and row.get("owned_input_files") == []:
@@ -191,6 +225,58 @@ def verified_upstream_notices(row, directory, cache):
             cache[result["sha256"]] = upstream_license_texts(file)
         notices.update(cache[result["sha256"]])
     return notices
+
+
+def split_freetype_notices(archive, row, item, record, provenance):
+    """A conda-build split output may omit the parent's actual FTL notice.
+
+    Reuse the original notice only from the same exact source and parent
+    build recipe, with both package identities and captured files verified.
+    """
+    key = row["component"]
+    if key not in {"conda:app:libfreetype6", "conda:renderer:libfreetype6"}:
+        return {}
+    from scripts.redistribution_audit import source_recipe
+    review = record["review"]
+    components = review["components"]
+    conda = provenance.get("conda", {})
+    target = conda.get(key, {})
+
+    def exact(ev, package):
+        return (ev.get("status") == "exact-prefix-record"
+                and c.HEX.fullmatch(package.get("sha256") or "")
+                and ev.get("package_sha256") == package["sha256"]
+                and (license_choices(package.get("license")) or {}).get("selected") == "FTL")
+
+    def parent(ev):
+        names = ("parent/meta.yaml", "parent/build.sh")
+        captured = ev.get("captured_recipe_files", {})
+        files = ev.get("recipe_files", {})
+        if all(c.HEX.fullmatch(captured.get(n) or "") and captured[n] == files.get(n)
+               for n in names):
+            return tuple(captured[n] for n in names)
+        return None
+
+    if not exact(target, item) or not parent(target):
+        return {}
+    sources, error = source_recipe(target, review["runner"])
+    if error or not sources or not all(
+            {"sha256", "sha512"} & source.get("hashes", {}).keys() for source in sources):
+        return {}
+    for sibling_key in ("conda:app:freetype", "conda:renderer:freetype"):
+        sibling = components.get(sibling_key, {})
+        ev = conda.get(sibling_key, {})
+        if (sibling.get("version") != item["version"] or not exact(ev, sibling)
+                or parent(ev) != parent(target)
+                or source_recipe(ev, review["runner"]) != (sources, None)):
+            continue
+        paths = {p: h for p, h in c.component_notice_hashes(review, sibling_key).items()
+                 if p.casefold().endswith("/docs/ftl.txt")}
+        texts = notice_texts(archive, {"notice_sha256": paths})
+        if texts and all("The FreeType Project LICENSE" in text and "Redistribution" in text
+                         for text in texts.values()):
+            return texts
+    return {}
 
 
 def verified_qt_wheel(row, item, texts, sources_dir, provenance):
@@ -367,7 +453,9 @@ def compile_policy(directories, audit, output, root=c.ROOT):
                     # supplemental texts exclusively from verified source.
                     if (not texts and key.startswith("conda:") and
                             row.get("owned_input_files")):
-                        texts.update(verified_upstream_notices(row, sources_dir, extracted_notices))
+                        texts.update(split_freetype_notices(archive, row, item, record, provenance))
+                        if not texts:
+                            texts.update(verified_upstream_notices(row, sources_dir, extracted_notices))
                     if key.startswith(("wheel:pyside", "wheel:shiboken")):
                         texts.update(verified_upstream_notices(row, sources_dir, extracted_notices))
                     decision, assets = decision_for(row, item, runner, record, provenance, texts, sources_dir)
@@ -422,7 +510,9 @@ def compile_policy(directories, audit, output, root=c.ROOT):
         "replace its shared-library file in the installed _internal, renderer or "
         "native directory. The LGPL permits debugging modifications; no license "
         "condition of OptimizeVDB prohibits such reverse engineering. Rebuild the "
-        "application from the provided project source if necessary.\n", encoding="utf-8")
+        "application from the provided project source if necessary.\n\n"
+        "This software is based in part on the work of the FreeType Team "
+        "(https://freetype.org).\n", encoding="utf-8")
     policy["materials"]["README.md"] = c.digest(readme)
     # Reuse the existing strict release verifier. No new bypass for generated policies.
     for directory in directories:

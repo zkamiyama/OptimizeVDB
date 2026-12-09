@@ -232,3 +232,61 @@ def test_conda_build_split_output_uses_hashed_parent_patch():
     sources, error = a.source_recipe(evidence, "macos-15")
     assert error is None
     assert sources[0]["patches"] == ["parent/" + patch]
+
+
+
+@pytest.mark.parametrize("version,md5,sha", [
+    ("6.11.1", "25d4d1dd74c92b978f164e8f20805985",
+     "252acef8c5ae68074d91cadba2ee4a83465051bbb970dd26e8f0daa0f3904e03"),
+    ("6.12.1", "c15b83ce17cb804cc71ec054afc5c87e",
+     "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f"),
+])
+def test_qt_recipe_md5_strengthened_by_independent_publisher_pin(version, md5, sha):
+    series = ".".join(version.split(".")[:2])
+    source = {"urls": [f"https://ftp.fau.de/qtproject/official_releases/qt/{series}/{version}/single/qt-everywhere-src-{version}.tar.xz"],
+              "hashes": {"md5": md5}}
+    hashes, publisher = a.qt_recipe_hashes(source)
+    assert hashes == {"md5": md5, "sha256": sha}
+    assert publisher.startswith("https://download.qt.io/")
+    assert source["hashes"] == {"md5": md5}
+    source["hashes"]["md5"] = "0" * 32
+    assert a.qt_recipe_hashes(source) == (source["hashes"], None)
+
+
+def test_qt_new_release_requires_publisher_checksum_and_exact_url(monkeypatch):
+    url = "https://ftp.fau.de/qtproject/archive/qt/6.13/6.13.0/single/qt-everywhere-src-6.13.0.tar.xz"
+    source = {"urls": [url], "hashes": {"md5": "a" * 32}}
+    monkeypatch.setattr(a, "qt_official_sha256", lambda url: "c" * 64)
+    assert a.qt_recipe_hashes(source)[0] == {"md5": "a" * 32, "sha256": "c" * 64}
+    source["urls"] = [url.replace("ftp.fau.de", "example.org")]
+    assert a.qt_recipe_hashes(source) == (source["hashes"], None)
+    source["urls"] = [url]
+    monkeypatch.setattr(a, "qt_official_sha256", lambda url: None)
+    assert a.qt_recipe_hashes(source) == (source["hashes"], None)
+
+
+def test_qt_download_checks_both_publisher_and_recipe_hashes(monkeypatch):
+    import hashlib
+    data = b"test source bytes"
+    md5 = hashlib.md5(data).hexdigest()
+    sha = hashlib.sha256(data).hexdigest()
+    url = "https://ftp.fau.de/qtproject/archive/qt/6.13/6.13.0/single/qt-everywhere-src-6.13.0.tar.xz"
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def geturl(self): return url
+        def read(self, n):
+            if getattr(self, "done", False): return b""
+            self.done = True
+            return data
+    class Opener:
+        def open(self, url, timeout): return Response()
+    monkeypatch.setattr(a.urllib.request, "build_opener", lambda *args: Opener())
+    monkeypatch.setattr(a, "qt_official_sha256", lambda url: sha)
+    source = {"urls": [url], "hashes": {"md5": md5}}
+    assert a.check_source(source, [1000])["status"] == "archive-hash-verified"
+    source["hashes"]["md5"] = "0" * 32
+    assert a.check_source(source, [1000])["status"] == "source-download-unverified"
+    source["hashes"]["md5"] = md5
+    monkeypatch.setattr(a, "qt_official_sha256", lambda url: "0" * 64)
+    assert a.check_source(source, [1000])["status"] == "source-download-unverified"

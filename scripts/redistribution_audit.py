@@ -137,9 +137,16 @@ def vcpkg_metadata(registry, components, root=c.ROOT):
             manifest = port / "vcpkg.json"
             if manifest.is_file():
                 data = c.read(manifest)
+                portfile = port / "portfile.cmake"
+                # Bind special build-only classifications to the exact effective
+                # upstream or patched Git blob, not merely the package name.
+                blob = portfile.read_bytes() if portfile.is_file() else None
+                portfile_blob = (hashlib.sha1(b"blob " + str(len(blob)).encode("ascii") +
+                                             b"\0" + blob).hexdigest() if blob is not None else None)
                 result[key] = {"status": "matched-port", "license": data.get("license"),
                                "homepage": data.get("homepage"), "baseline": baseline,
-                               "manifest_sha256": c.digest(manifest)}
+                               "manifest_sha256": c.digest(manifest),
+                               "portfile_blob": portfile_blob}
     return result
 
 
@@ -446,6 +453,53 @@ def qt_wheel_sources(item):
     return records, None
 
 
+# Independently checked publisher values, not hashes inferred from a download.
+# Keep exact recipe MD5 as well. The Qt mirror lists publish both values.
+# https://download.qt.io/official_releases/qt/<series>/<version>/single/
+QT_ARCHIVE_PINS = {
+    "6.11.1": ("25d4d1dd74c92b978f164e8f20805985",
+               "252acef8c5ae68074d91cadba2ee4a83465051bbb970dd26e8f0daa0f3904e03"),
+    "6.12.1": ("c15b83ce17cb804cc71ec054afc5c87e",
+               "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f"),
+}
+
+
+def qt_recipe_hashes(source):
+    """Strengthen legacy Qt recipe pins from the matching publisher archive.
+
+    Only exact Qt release paths on the publisher or known mirror qualify.
+    No generic MD5 exception and no locally computed checksum promotion.
+    """
+    hashes = dict(source["hashes"])
+    if set(hashes) != {"md5"}:
+        return hashes, None
+    for url in source["urls"]:
+        p = urlparse(url)
+        if not approved_source_url(url) or p.hostname not in {"download.qt.io", "ftp.fau.de"}:
+            continue
+        m = re.fullmatch(r"/(?:qtproject/)?(?:official_releases|archive)/qt/"
+                         r"(\d+\.\d+)/(\d+\.\d+\.\d+)/single/"
+                         r"qt-everywhere-src-\2\.tar\.xz", p.path)
+        if not m or m[1] != ".".join(m[2].split(".")[:2]) or p.query:
+            continue
+        path = f"qt/{m[1]}/{m[2]}/single/qt-everywhere-src-{m[2]}.tar.xz"
+        official = "https://download.qt.io/official_releases/" + path
+        pinned = QT_ARCHIVE_PINS.get(m[2])
+        if pinned:
+            if pinned[0] != hashes["md5"]:
+                continue
+            sha = pinned[1]
+        else:
+            sha = qt_official_sha256(official)
+            if not sha:
+                official = "https://download.qt.io/archive/" + path
+                sha = qt_official_sha256(official)
+        if sha and re.fullmatch(r"[a-f0-9]{64}", sha):
+            hashes["sha256"] = sha
+            return hashes, official
+    return hashes, None
+
+
 def check_source(source, budget, deadline=None, output=None):
     """Collect verified archives; a digest does not establish source completeness."""
     if "local" in source:
@@ -453,6 +507,7 @@ def check_source(source, budget, deadline=None, output=None):
     if "git" in source:
         return collect_git_source(source, budget, deadline, output)
     opener = urllib.request.build_opener(SourceRedirect())
+    hashes, publisher = qt_recipe_hashes(source)
     errors = []
     for url in source["urls"]:
         temp = None
@@ -461,8 +516,8 @@ def check_source(source, budget, deadline=None, output=None):
                 raise ValueError("total audit time budget exhausted")
             if budget[0] <= 0:
                 raise ValueError("total audit download budget exhausted")
-            strong = "sha256" in source["hashes"] or "sha512" in source["hashes"]
-            digests = {key: hashlib.new(key) for key in set(source["hashes"]) | {"sha256"}}
+            strong = "sha256" in hashes or "sha512" in hashes
+            digests = {key: hashlib.new(key) for key in set(hashes) | {"sha256"}}
             size = 0
             if output is not None:
                 output.mkdir(parents=True, exist_ok=True)
@@ -482,10 +537,13 @@ def check_source(source, budget, deadline=None, output=None):
                     if temp is not None:
                         temp.write(chunk)
             result = {key: stream.hexdigest() for key, stream in digests.items()}
-            if not size or any(result[key] != value for key, value in source["hashes"].items()):
+            if not size or any(result[key] != value for key, value in hashes.items()):
                 raise ValueError("source digest mismatch")
             report = {"status": "archive-hash-verified" if strong else "legacy-md5-verified",
                       "url": url, "bytes": size, "sha256": result["sha256"]}
+            if publisher:
+                report["publisher_checksum_url"] = publisher + ".mirrorlist"
+                report["verified_recipe_md5"] = result["md5"]
             if temp is not None:
                 import tarfile
                 temp.close()

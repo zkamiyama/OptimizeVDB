@@ -108,3 +108,66 @@ def test_locked_qt_wheel_metadata_is_authoritative_not_missing_item_license(tmp_
     provenance["wheels"]["wheel:pyside6-essentials"]["license"] = "commercial"
     with pytest.raises(ValueError, match="community license"):
         verified_qt_wheel(row, item, {}, tmp_path, provenance)
+
+
+
+@pytest.mark.parametrize("name", ["boost-uninstall", "opengl", "opengl-registry"])
+def test_build_only_ports_distinguish_cycles_runtime_headers(name, tmp_path):
+    from scripts.auto_release_policy import BUILD_ONLY_PORTFILES
+    candidate = row("vcpkg:" + name, None, "license-evidence-required")
+    candidate["vcpkg_provenance"] = {"status": "matched-port",
+                                      "portfile_blob": BUILD_ONLY_PORTFILES[name]}
+    item = {"name": name}
+    record = {"review": {"payload_paths": ["sdk/source/kernel/bvh/bvh.h",
+                                             "sdk/source/util/types.h",
+                                             "sdk/bin/epoxy-0.dll"], "components": {}}}
+    decision, _ = decision_for(candidate, item, "windows-2022", record, {}, {}, tmp_path)
+    assert decision["distribution"] == "build-only"
+    for unsafe in ("sdk/include/GL/gl.h", "sdk/lib/OpenGL32.lib",
+                   "sdk/source/util/glext.h", "sdk/source/other/unknown.h",
+                   "other/share/opengl/gl.xml"):
+        record["review"]["payload_paths"].append(unsafe)
+        with pytest.raises(ValueError):
+            decision_for(candidate, item, "windows-2022", record, {}, {}, tmp_path)
+        record["review"]["payload_paths"].pop()
+    candidate["vcpkg_provenance"]["portfile_blob"] = "b" * 40
+    with pytest.raises(ValueError):
+        decision_for(candidate, item, "windows-2022", record, {}, {}, tmp_path)
+
+
+def test_freetype_split_notice_requires_exact_parent_source_and_notice(tmp_path):
+    import zipfile
+    from copy import deepcopy
+    from scripts.auto_release_policy import split_freetype_notices
+    key, sibling = "conda:app:libfreetype6", "conda:renderer:freetype"
+    item = {"name": "libfreetype6", "version": "2.15.0", "sha256": "a" * 64,
+            "license": "GPL-2.0-only OR FTL"}
+    other = dict(item, name="freetype", sha256="b" * 64)
+    text = b"The FreeType Project LICENSE\nRedistribution\nCopyright"
+    path = "notices/conda-licenses/renderer/freetype/docs/FTL.TXT"
+    record = {"review": {"runner": "ubuntu-24.04", "components": {key: item, sibling: other},
+                         "observed_license_files": {path: hashlib.sha256(text).hexdigest()}}}
+    recipe = "source:\n  url: https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.gz\n  sha256: " + "c" * 64
+    files = {"parent/meta.yaml": "d" * 64, "parent/build.sh": "e" * 64}
+    provenance = {"conda": {k: {"status": "exact-prefix-record", "package_sha256": p["sha256"],
+                               "rendered_recipe": recipe, "recipe_files": dict(files),
+                               "captured_recipe_files": dict(files)}
+                            for k, p in ((key, item), (sibling, other))}}
+    archive_path = tmp_path / "notices.zip"
+    with zipfile.ZipFile(archive_path, "w") as z:
+        z.writestr(path, text)
+    with zipfile.ZipFile(archive_path) as z:
+        candidate = row(key, item["license"], "license-evidence-required")
+        assert split_freetype_notices(z, candidate, item, record, provenance) == {path: text.decode()}
+        changed = deepcopy(provenance)
+        changed["conda"][sibling]["captured_recipe_files"]["parent/meta.yaml"] = "f" * 64
+        assert not split_freetype_notices(z, candidate, item, record, changed)
+        changed = deepcopy(provenance)
+        changed["conda"][sibling]["rendered_recipe"] = recipe.replace("c" * 64, "f" * 64)
+        assert not split_freetype_notices(z, candidate, item, record, changed)
+        changed = deepcopy(provenance)
+        changed["conda"][sibling]["package_sha256"] = "f" * 64
+        assert not split_freetype_notices(z, candidate, item, record, changed)
+        record["review"]["observed_license_files"][path] = "f" * 64
+        with pytest.raises(RuntimeError, match="Notice differs"):
+            split_freetype_notices(z, candidate, item, record, provenance)
