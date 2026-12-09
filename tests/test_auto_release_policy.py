@@ -118,3 +118,37 @@ def test_build_only_ports_distinguish_cycles_runtime_headers(name, tmp_path):
     with pytest.raises(ValueError):
         decision_for(candidate, item, "windows-2022", record, {}, {}, tmp_path)
 
+
+
+
+@pytest.mark.parametrize("runner", ["ubuntu-24.04", "macos-15"])
+@pytest.mark.parametrize("key", ["conda:app:pyinstaller-hooks-contrib",
+                                 "conda:renderer:qt6-main", "conda:renderer:pyside6"])
+def test_unused_environment_candidates_remain_build_only(runner, key, tmp_path):
+    candidate = row(key, "MIT", "notice-only-candidate")
+    candidate["owned_input_files"] = []
+    item = {"name": key.rsplit(":", 1)[-1], "sha256": "a" * 64}
+    record = {"review": {"payload_paths": ["OptimizeVDB"], "components": {key: item}}}
+    ev = {"status": "exact-prefix-record", "owned_input_files": []}
+    provenance = {"conda": {key: ev}}
+    decision, _ = decision_for(candidate, item, runner, record, provenance, {}, tmp_path)
+    assert decision["distribution"] == "build-only"
+    candidate["owned_input_files"] = ["lib/runtime.so"]
+    ev["owned_input_files"] = ["lib/runtime.so"]
+    decision, _ = decision_for(candidate, item, runner, record, provenance,
+                               {"LICENSE": "Copyright example; MIT"}, tmp_path)
+    assert decision["distribution"] == "bundled"
+
+
+@pytest.mark.parametrize("key", ["conda:app:pyinstaller", "conda:app:qt6-main",
+                                 "conda:app:pyside6", "conda:app:openvdb",
+                                 "conda:renderer:openvdb", "conda:renderer:openusd"])
+def test_mandatory_runtime_cannot_be_reclassified_when_ownership_is_missing(key, tmp_path):
+    candidate = row(key, "MIT", "notice-only-candidate")
+    candidate["owned_input_files"] = []
+    item = {"name": key.rsplit(":", 1)[-1], "sha256": "a" * 64}
+    record = {"review": {"payload_paths": ["OptimizeVDB"], "components": {key: item}}}
+    provenance = {"conda": {key: {"status": "exact-prefix-record", "owned_input_files": []}}}
+    with pytest.raises(ValueError, match="Required bundled runtime lacks exact"):
+        decision_for(candidate, item, "ubuntu-24.04", record, provenance,
+                     {"LICENSE": "Copyright example; MIT"}, tmp_path)

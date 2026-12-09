@@ -455,6 +455,26 @@ def validate_renewal(record, entry, policy):
                 f"Unreviewed dependency or source obligation change: {key}")
 
 
+def required_bundled_components(runner, components):
+    """Required runtime roles, not every environment that installs a package.
+
+    The renderer uses its own OpenUSD/OpenVDB closure, not the Qt GUI.
+    PyInstaller is embedded in the app; its analysis-only hooks package is
+    not necessarily distributed. Optional candidates still need a complete
+    reviewed decision based on the actual staging/freezing evidence.
+    """
+    require(runner in RUNNERS, "Unknown release platform")
+    required = {"source:cycles"}
+    if runner == "windows-2022":
+        required |= {"source:openvdb", "source:openusd", "runtime:python", "tool:inno"}
+        required |= {key for key in components if key.startswith("wheel:")}
+    else:
+        required |= {"conda:app:openvdb", "conda:renderer:openvdb",
+                     "conda:renderer:openusd", "conda:app:qt6-main",
+                     "conda:app:pyside6", "conda:app:pyinstaller"}
+    return required
+
+
 def validate_inventory(record, runner, policy):
     review = record["review"]
     require(record.get("schema") == 2 and review["runner"] == runner
@@ -467,11 +487,7 @@ def validate_inventory(record, runner, policy):
     decisions = entry["decisions"]
     require(set(decisions) == set(review["components"]), "Review does not cover all candidate components")
     cycle = f"source-cycles-{runner}.tar.gz"
-    mandatory = {"source:cycles"}
-    if runner != "windows-2022":
-        mandatory |= {k for k in review["components"]
-                      if k.rsplit(":", 1)[-1] in {"openvdb", "openusd", "qt6-main", "pyside6",
-                                                 "pyinstaller", "pyinstaller-hooks-contrib"}}
+    mandatory = required_bundled_components(runner, review["components"])
     if runner == "windows-2022":
         from scripts.system_vc import forbidden_file, validate_prerequisite
         require("runtime:vc14" in review["components"], "Missing system VC runtime prerequisite")
@@ -485,9 +501,8 @@ def validate_inventory(record, runner, policy):
             if key in decisions:
                 require(decisions[key].get("distribution") != "bundled",
                         f"Microsoft runtime test package must not be bundled: {key}")
-        mandatory |= {"source:openvdb", "source:openusd", "runtime:python", "tool:inno"}
-        mandatory |= {k for k in review["components"] if k.startswith("wheel:")}
-    require(mandatory <= set(review["components"]), "Missing required bundled components")
+    require(mandatory <= set(review["components"]),
+            "Missing required bundled components: " + ", ".join(sorted(mandatory - set(review["components"]))))
     for key, decision in decisions.items():
         disposition = decision.get("distribution")
         require(disposition in ("bundled", "build-only", "system")

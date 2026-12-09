@@ -28,7 +28,6 @@ EXACT_GRANTS = {
 }
 # A separate installer engine is not relicensed as the application.
 INNO_GRANT = "2e5346868c2a18434489824e11d65c3031620f792fefc415d05f19cd441abf5c"
-CORE_CONDA = {"openvdb", "openusd", "qt6-main", "pyside6", "pyinstaller", "pyinstaller-hooks-contrib"}
 # A small explicit list of general-purpose build tools. No broad name suffix
 # rules for libraries or headers. Actual recorded input ownership is checked.
 BUILD_TOOLS = {"cmake", "ninja", "make", "pkg-config", "pkgconfig", "git",
@@ -127,6 +126,8 @@ def nonbundled(row, item, runner, record, provenance):
         if any(forbidden_file(p) for p in record["files"]):
             raise ValueError("Microsoft runtime binaries remain")
         return {"distribution": "system", "reason": "Verified external Microsoft runtime prerequisite"}
+    if key in c.required_bundled_components(runner, record["review"]["components"]):
+        return None
     if key.startswith("conda:") and runner == "windows-2022":
         # This exact packaging route uses separately locked private CPython,
         # wheels and source SDK. It never copies its cross-test conda prefix.
@@ -148,7 +149,7 @@ def nonbundled(row, item, runner, record, provenance):
     if key.startswith("conda:") and item["name"] in BUILD_TOOLS:
         if row.get("owned_input_files") == []:
             return {"distribution": "build-only", "reason": "General-purpose build tool; no recorded staging or freezing input"}
-    if key.startswith("conda:") and item["name"] not in CORE_CONDA:
+    if key.startswith("conda:"):
         roles = row.get("package_file_roles")
         if roles and roles["all"] == 0 and row.get("owned_input_files") == []:
             return {"distribution": "build-only", "reason": "Metadata-only dependency package with no owned files"}
@@ -304,6 +305,13 @@ def verified_qt_wheel(row, item, texts, sources_dir, provenance):
 
 def decision_for(row, item, runner, record, provenance, texts, sources_dir):
     key = row["component"]
+    if (key.startswith("conda:") and
+            key in c.required_bundled_components(runner, record["review"]["components"])):
+        ev = provenance.get("conda", {}).get(key, {})
+        if (ev.get("status") != "exact-prefix-record"
+                or not row.get("owned_input_files")
+                or row["owned_input_files"] != ev.get("owned_input_files")):
+            raise ValueError("Required bundled runtime lacks exact staging/freezing ownership")
     skipped = nonbundled(row, item, runner, record, provenance)
     if skipped:
         return skipped, {}
@@ -517,7 +525,18 @@ def compile_policy(directories, audit, output, root=c.ROOT):
     # Reuse the existing strict release verifier. No new bypass for generated policies.
     for directory in directories:
         record, _, _ = checked_evidence(directory, expected)
-        c.validate_inventory(record, record["review"]["runner"], policy)
+        runner = record["review"]["runner"]
+        try:
+            c.validate_inventory(record, runner, policy)
+        except (RuntimeError, ValueError, KeyError) as exc:
+            blockers.append({"runner": runner, "component": "policy:inventory",
+                             "reason": str(exc)})
+    if blockers:
+        # Preserve every platform's validation failures in the audit artifact;
+        # do not leave a misleading empty blocker list or a publishable policy.
+        c.write(output / "auto-policy-blockers.json", blockers)
+        shutil.rmtree(staging)
+        return {"status": "blocked", "blockers": blockers}
     archive_dir = staging / "sources"
     archive_dir.mkdir()
     for name, item in policy["sources"].items():

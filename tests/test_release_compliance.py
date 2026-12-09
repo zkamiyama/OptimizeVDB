@@ -27,6 +27,12 @@ def fixture(tmp_path, monkeypatch):
     inventories = {}
     for runner in c.RUNNERS:
         components = {"source:cycles": {"name": "Cycles"}, "conda:app:qt6-main": {"name": "Qt"}}
+        if runner != "windows-2022":
+            for key in ("conda:app:openvdb", "conda:renderer:openvdb",
+                        "conda:renderer:openusd", "conda:app:pyside6",
+                        "conda:app:pyinstaller", "conda:app:pyinstaller-hooks-contrib",
+                        "conda:renderer:qt6-main", "conda:renderer:pyside6"):
+                components[key] = {"name": key.rsplit(":", 1)[-1]}
         if runner == "windows-2022":
             for key in ("source:openvdb", "source:openusd", "runtime:python", "runtime:vc14", "tool:inno",
                         "wheel:pyside6-essentials"):
@@ -43,7 +49,14 @@ def fixture(tmp_path, monkeypatch):
                            "sources": []} for key in components}
         if runner == "windows-2022":
             decisions["runtime:vc14"] = {"distribution": "system", "reason": "Official Microsoft prerequisite"}
-        for key in ("conda:app:qt6-main", "wheel:pyside6-essentials"):
+        if runner != "windows-2022":
+            for key in ("conda:app:pyinstaller-hooks-contrib", "conda:renderer:qt6-main",
+                        "conda:renderer:pyside6"):
+                decisions[key] = {"distribution": "build-only", "reason": "No owned payload inputs"}
+            decisions["conda:app:pyinstaller"].update(
+                license="GPL-2.0-or-later WITH Bootloader-exception",
+                spdx="GPL-2.0-or-later WITH Bootloader-exception", sources=[source.name])
+        for key in ("conda:app:qt6-main", "conda:app:pyside6", "wheel:pyside6-essentials"):
             if key in decisions:
                 decisions[key].update(license="LGPL-3.0-only", spdx="LGPL-3.0-only",
                                       sources=[source.name], relinking="README.md")
@@ -262,3 +275,37 @@ def test_windows_policy_rejects_bundled_vc_runtime(tmp_path, monkeypatch):
     record["files"]["python/Lib/site-packages/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"] = {"sha256": "b" * 64}
     with pytest.raises(RuntimeError, match="Microsoft runtime binaries"):
         c.validate_inventory(record, runner, policy)
+
+
+
+@pytest.mark.parametrize("runner", ["ubuntu-24.04", "macos-15"])
+def test_unix_required_runtime_roles_not_environment_package_names(tmp_path, monkeypatch, runner):
+    from copy import deepcopy
+    _, policy, inventories, _ = fixture(tmp_path, monkeypatch)
+    record = inventories[runner]
+    entry = policy["platforms"][runner]
+    required = {"source:cycles", "conda:app:openvdb", "conda:renderer:openvdb",
+                "conda:renderer:openusd", "conda:app:qt6-main", "conda:app:pyside6",
+                "conda:app:pyinstaller"}
+    assert c.required_bundled_components(runner, record["review"]["components"]) == required
+    decisions = c.validate_inventory(record, runner, policy)
+    for key in ("conda:app:pyinstaller-hooks-contrib", "conda:renderer:pyside6",
+                "conda:renderer:qt6-main"):
+        assert decisions[key]["distribution"] == "build-only"
+    for key in required:
+        before = deepcopy(entry["decisions"][key])
+        entry["decisions"][key] = {"distribution": "build-only", "reason": "incorrect classification"}
+        with pytest.raises(RuntimeError, match="Required bundled component"):
+            c.validate_inventory(record, runner, policy)
+        entry["decisions"][key] = before
+        component = record["review"]["components"].pop(key)
+        decision = entry["decisions"].pop(key)
+        record["inventory_sha256"] = c.canonical_digest(record["review"])
+        entry["inventory_sha256"] = record["inventory_sha256"]
+        with pytest.raises(RuntimeError, match="Missing required bundled components"):
+            c.validate_inventory(record, runner, policy)
+        record["review"]["components"][key] = component
+        entry["decisions"][key] = decision
+        record["inventory_sha256"] = c.canonical_digest(record["review"])
+        entry["inventory_sha256"] = record["inventory_sha256"]
+    assert c.validate_inventory(record, runner, policy)
