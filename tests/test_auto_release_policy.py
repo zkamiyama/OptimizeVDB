@@ -95,3 +95,16 @@ def test_qt_official_mirror_list_hash_normalization(monkeypatch):
             return Response()
     monkeypatch.setattr(a.urllib.request, "build_opener", lambda *a: Opener())
     assert a.qt_official_sha256("https://download.qt.io/release.tar.xz") == "a" * 64
+
+def test_locked_qt_wheel_metadata_is_authoritative_not_missing_item_license(tmp_path):
+    from scripts.auto_release_policy import verified_qt_wheel
+    row = {"component": "wheel:pyside6-essentials", "source_candidates": []}
+    item = {"name": "PySide6-Essentials", "version": "6.12.0", "sha256": "b" * 64}
+    provenance = {"wheels": {"wheel:pyside6-essentials": {
+        "name": "pyside6-essentials", "version": "6.12.0",
+        "license": "LGPL-3.0-only OR GPL-3.0-only", "metadata_sha256": "c" * 64}}}
+    with pytest.raises(ValueError, match="corresponding-source"):
+        verified_qt_wheel(row, item, {}, tmp_path, provenance)
+    provenance["wheels"]["wheel:pyside6-essentials"]["license"] = "commercial"
+    with pytest.raises(ValueError, match="community license"):
+        verified_qt_wheel(row, item, {}, tmp_path, provenance)

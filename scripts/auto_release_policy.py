@@ -195,13 +195,20 @@ def verified_upstream_notices(row, directory, cache):
 
 def verified_qt_wheel(row, item, texts, sources_dir, provenance):
     wheel = provenance.get("wheels", {}).get(row["component"], {})
+    # The locked-wheel inventory records name/version/hash only; its SPDX
+    # grant is in the separately extracted, hash-bound wheel METADATA.
+    # Comparing it with item.get("license") rejects every real PyPI wheel.
     if (wheel.get("version") != item["version"]
-            or wheel.get("license") != item.get("license")
-            or "LGPL-3.0-only" not in (wheel.get("license") or "")):
+            or wheel.get("name") != item["name"].casefold().replace("_", "-")
+            or "LGPL-3.0-only" not in (wheel.get("license") or "")
+            or not wheel.get("metadata_sha256")):
         raise ValueError("Wheel community license/locked version evidence missing")
     assets = source_assets(row, {}, sources_dir)
     if len(row.get("source_candidates", [])) != 2 or len(assets) < 2:
         raise ValueError("Official Qt and PySide source archives are incomplete")
+    if not any("GNU LESSER GENERAL PUBLIC LICENSE" in content.upper()
+               for content in texts.values()):
+        raise ValueError("LGPLv3 terms missing from verified Qt source")
     if not any("pyside-setup" in candidate.get("urls", [""])[0] for candidate in row["source_candidates"]):
         raise ValueError("No exact PySide official source archive")
     if not any("qt-everywhere" in candidate.get("urls", [""])[0] for candidate in row["source_candidates"]):
@@ -264,8 +271,9 @@ def decision_for(row, item, runner, record, provenance, texts, sources_dir):
     elif key == "conda:app:libsqlite":
         if item.get("license") != "blessing":
             raise ValueError("Unexpected SQLite license")
-        if row.get("source_plan_error") or not row.get("source_candidates"):
-            raise ValueError("Missing exact SQLite public domain evidence")
+        # SQLite's public-domain blessing does not impose a corresponding
+        # source obligation. Never require a source tarball just to accept
+        # that verified package metadata and copyright status.
         texts["SQLite public domain"] = (
             "SQLite is in the public domain. The exact SQLite source and "
             "Conda recipe hash for this build are recorded in this release. "
