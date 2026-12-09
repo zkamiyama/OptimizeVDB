@@ -273,8 +273,16 @@ def source_recipe(evidence, platform=None):
                 c.relative_path(folder)
         except RuntimeError:
             return [], "unsafe recipe patch/folder path"
+        # Conda-build split output recipes often store patches in the
+        # captured parent directory, while the rendered child recipe refers
+        # to them by paths relative to the parent. Select the exact hashed
+        # captured file rather than declaring the real patch missing.
+        captured = evidence.get("captured_recipe_files", {})
         if parent_recipe:
             patches = ["parent/" + p for p in patches]
+        else:
+            patches = [("parent/" + p if p not in captured and "parent/" + p in captured
+                        else p) for p in patches]
         git_url = source.get("git", source.get("git_url"))
         revision = source.get("rev", source.get("git_rev"))
         if git_url:

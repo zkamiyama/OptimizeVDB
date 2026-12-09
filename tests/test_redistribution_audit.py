@@ -220,3 +220,15 @@ def test_qt_exact_official_source_names(monkeypatch):
     assert sources[1]["urls"][0].endswith("/6.12/6.12.0/single/qt-everywhere-src-6.12.0.tar.xz")
     monkeypatch.setattr(a, "qt_official_sha256", lambda url: None)
     assert a.qt_wheel_sources({"version": "6.12.0"})[1]
+
+def test_conda_build_split_output_uses_hashed_parent_patch():
+    pytest.importorskip("yaml")
+    patch = "0009-string-h-dont-redeclare-macro-functions.patch"
+    evidence = {"status": "exact-prefix-record",
+                "recipe_name": "meta.yaml",
+                "rendered_recipe": ("source:\\n  url: https://ftp.gnu.org/pub/gnu/gettext/gettext-0.25.1.tar.xz\\n"
+                                    "  sha256: " + "a" * 64 + "\\n  patches:\\n    - " + patch + "\\n"),
+                "captured_recipe_files": {"parent/" + patch: "b" * 64}}
+    sources, error = a.source_recipe(evidence, "macos-15")
+    assert error is None
+    assert sources[0]["patches"] == ["parent/" + patch]
