@@ -25,7 +25,6 @@ jobs:
     outputs:
       tag: ${{ steps.candidate.outputs.tag }}
       sha: ${{ steps.candidate.outputs.sha }}
-      ready: ${{ steps.candidate.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,25 +55,24 @@ jobs:
           fi
           printf 'tag=%s\nsha=%s\n' "$RC_TAG" "$sha" >> "$GITHUB_OUTPUT"
           printf 'RC candidate: %s (%s)\n' "$RC_TAG" "$sha"
-          if [[ ! -f packaging/rc-compliance/policy.json ||
-                "$WINDOWS_SDK_ACCEPT_LICENSE" != true || "$SDK_CACHE_APPROVED" != true ]]; then
-            message="RC $RC_TAG is blocked: missing redistribution evidence policy or SDK build/transfer authorization. No tag or release was created."
-            if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" == main ]]; then
-              echo "::notice::$message"
-              echo "$message" >> "$GITHUB_STEP_SUMMARY"
-              echo "ready=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          # A green RC workflow must mean a published prerelease, not
+          # a candidate that silently stopped at preflight.
+          if [[ "$WINDOWS_SDK_ACCEPT_LICENSE" != true || "$SDK_CACHE_APPROVED" != true ]]; then
+            message="RC $RC_TAG blocked: SDK build/transfer authorization is missing."
             echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [[ ! -f packaging/rc-compliance/policy.json ]]; then
+            message="RC $RC_TAG blocked: corresponding-source/redistribution evidence policy is missing. See the redistribution-audit artifact of Development installer smoke."
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$sha"
-          echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Fetch and verify reviewed corresponding-source archives
-        if: steps.candidate.outputs.ready == 'true'
         run: python -m scripts.release_compliance sources --directory rc-reviewed-sources
       - uses: actions/upload-artifact@v4
-        if: steps.candidate.outputs.ready == 'true'
         with:
           name: rc-reviewed-sources
           path: rc-reviewed-sources/*
@@ -83,21 +81,17 @@ jobs:
           retention-days: 7
   core:
     needs: preflight
-    if: needs.preflight.outputs.ready == 'true'
     uses: ./.github/workflows/ci.yml
   renderer:
     needs: preflight
-    if: needs.preflight.outputs.ready == 'true'
     uses: ./.github/workflows/renderer.yml
   installers:
     needs: [preflight, core, renderer]
-    if: needs.preflight.outputs.ready == 'true'
     uses: ./.github/workflows/package.yml
     with:
       rc_tag: ${{ needs.preflight.outputs.tag }}
   publish:
     needs: [preflight, core, renderer, installers]
-    if: needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -165,3 +159,4 @@ jobs:
           result=$(gh release view "$RC_TAG" --json url,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease) | .url')
           test -n "$result"
           printf 'Published: %s\n' "$result"
+          printf '## Published experimental RC\n\n[%s](%s)\n\nCommit: `%s`\n\nAll CI and installer qualification gates passed. Owner real-machine testing takes place after publication.\n' "$RC_TAG" "$result" "$CANDIDATE_SHA" >> "$GITHUB_STEP_SUMMARY"
