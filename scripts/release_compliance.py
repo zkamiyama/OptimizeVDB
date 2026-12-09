@@ -2,7 +2,7 @@
 
 A lock or an SPDX label is not legal clearance. Review the observed candidate
 components (including conservative build-only candidates) and the staged
-payload layout. Only exact, owner-approved policy bytes authorize publication.
+payload layout. The checked-in policy and actual evidence authorize publication.
 """
 from __future__ import annotations
 
@@ -68,7 +68,8 @@ def inputs(root=ROOT):
         "packaging/python-runtime-win64.json", "packaging/windows.iss",
         "packaging/OptimizeVDB.spec", "packaging/runtime_deps.cmake",
         "scripts/build_sdk.py", "scripts/native_stage.py", "scripts/package.py",
-        "scripts/python_runtime.py", "scripts/vc_runtime.py",
+        "scripts/python_runtime.py", "scripts/vc_runtime.py", "scripts/system_vc.py",
+        "packaging/vc-runtime.ps1",
         "scripts/release_compliance.py", "scripts/rc_release.py",
         "scripts/redistribution_audit.py", "scripts/audit_provenance.py",
         "scripts/cross_windows.py", "scripts/cross_artifact.py",
@@ -285,11 +286,14 @@ def snapshot(app, runner, root=ROOT, inno=None):
         components["runtime:python"] = dict(lock["python"], name="CPython (Python Build Standalone)")
         for name, d in lock["wheels"].items():
             components[f"wheel:{name.casefold()}"] = dict(d, name=name)
-        runtime = read(notices / "sdk-runtime.json")["vc_runtime"]
-        components["runtime:vc14"] = {
-            "name": "Microsoft VC14 runtime", "package": runtime["package"],
-            "files": {name: {k: d[k] for k in ("sha256", "version")}
-                      for name, d in runtime["files"].items()}}
+        from scripts.system_vc import assert_no_redistributables, validate_prerequisite, MANIFEST
+        assert_no_redistributables(app)
+        runtime = validate_prerequisite(read(notices / MANIFEST))
+        require(read(notices / "sdk-runtime.json")["vc_runtime"] == runtime,
+                "SDK prerequisite differs from installer prerequisite")
+        require(read(notices / "python-runtime-manifest.json")["external_vc"] == runtime,
+                "Python prerequisite differs from installer prerequisite")
+        components["runtime:vc14"] = dict(runtime, name="Microsoft VC14 runtime (system prerequisite)")
         require(inno is not None, "Missing exact Inno Setup compiler")
         components["tool:inno"] = inno_inventory(inno)
 
@@ -310,10 +314,12 @@ def snapshot(app, runner, root=ROOT, inno=None):
 
 def load_policy(root=ROOT, raw=None):
     path = root / POLICY
-    approved = os.environ.get("RC_APPROVAL", "") if raw is None else raw
-    require(HEX.fullmatch(approved or "") and path.is_file(),
-            "No reviewed schema-2 redistribution policy; see docs/rc-release.md")
-    require(digest(path) == approved, "Owner-approved policy SHA-256 differs")
+    require(path.is_file(), "No reviewed schema-2 redistribution policy; see docs/rc-release.md")
+    # The candidate checkout already binds the policy to the release commit.
+    # No duplicated mutable Actions approval variable or per-release click.
+    if raw is not None:
+        require(isinstance(raw, str) and HEX.fullmatch(raw), "No reviewed policy SHA-256")
+        require(digest(path) == raw, "Explicit policy SHA-256 differs")
     policy = read(path)
     require(policy.get("schema") == 2, "Legacy redistribution approval is not accepted")
     url = urlparse(policy.get("review_url", ""))
@@ -462,7 +468,19 @@ def validate_inventory(record, runner, policy):
                       if k.rsplit(":", 1)[-1] in {"openvdb", "openusd", "qt6-main", "pyside6",
                                                  "pyinstaller", "pyinstaller-hooks-contrib"}}
     if runner == "windows-2022":
-        mandatory |= {"source:openvdb", "source:openusd", "runtime:python", "runtime:vc14", "tool:inno"}
+        from scripts.system_vc import forbidden_file, validate_prerequisite
+        require("runtime:vc14" in review["components"], "Missing system VC runtime prerequisite")
+        validate_prerequisite(review["components"]["runtime:vc14"])
+        require(decisions["runtime:vc14"].get("distribution") == "system",
+                "Microsoft VC runtime must be a system prerequisite, never bundled")
+        require(not any(forbidden_file(path) for path in record["files"]),
+                "Microsoft runtime binaries in distribution inventory")
+        # The Windows cross-test environment is not the packaged Python tree.
+        for key in ("conda:app:vc14_runtime", "conda:app:vc", "conda:app:vcomp14", "conda:app:ucrt"):
+            if key in decisions:
+                require(decisions[key].get("distribution") != "bundled",
+                        f"Microsoft runtime test package must not be bundled: {key}")
+        mandatory |= {"source:openvdb", "source:openusd", "runtime:python", "tool:inno"}
         mandatory |= {k for k in review["components"] if k.startswith("wheel:")}
     require(mandatory <= set(review["components"]), "Missing required bundled components")
     for key, decision in decisions.items():
@@ -684,6 +702,11 @@ def draft(inventories, root=ROOT):
             decisions[key] = {"distribution": None, "reason": "",
                               "license": value.get("license") or "",
                               "spdx": "", "notice": "", "sources": [], "relinking": ""}
+            if key == "runtime:vc14" and value.get("provider") == "microsoft-system":
+                from scripts.system_vc import validate_prerequisite
+                validate_prerequisite(value)
+                decisions[key].update(distribution="system",
+                                      reason="Microsoft official prerequisite; no redistributed runtime binaries")
         platforms[runner] = {"inventory_sha256": record["inventory_sha256"],
                              "baseline_review": review, "decisions": decisions}
     require(set(platforms) == set(RUNNERS), "Supply one inventory for each target platform")

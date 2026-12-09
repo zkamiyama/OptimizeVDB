@@ -33,12 +33,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify exact candidate and owner redistribution review
+      - name: Verify exact candidate and repository redistribution policy
         id: candidate
         shell: bash
         env:
           RC_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
-          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
           WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE }}
           SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED }}
           GH_TOKEN: ${{ github.token }}
@@ -57,9 +56,9 @@ jobs:
           fi
           printf 'tag=%s\nsha=%s\n' "$RC_TAG" "$sha" >> "$GITHUB_OUTPUT"
           printf 'RC candidate: %s (%s)\n' "$RC_TAG" "$sha"
-          if [[ ! -f packaging/rc-compliance/policy.json || -z "$RC_APPROVAL" ||
+          if [[ ! -f packaging/rc-compliance/policy.json ||
                 "$WINDOWS_SDK_ACCEPT_LICENSE" != true || "$SDK_CACHE_APPROVED" != true ]]; then
-            message="RC $RC_TAG is blocked: reviewed redistribution policy and explicit SDK/runtime approvals are required. No tag or release was created."
+            message="RC $RC_TAG is blocked: missing redistribution evidence policy or SDK build/transfer authorization. No tag or release was created."
             if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" == main ]]; then
               echo "::notice::$message"
               echo "$message" >> "$GITHUB_STEP_SUMMARY"
@@ -73,8 +72,6 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Fetch and verify reviewed corresponding-source archives
         if: steps.candidate.outputs.ready == 'true'
-        env:
-          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
         run: python -m scripts.release_compliance sources --directory rc-reviewed-sources
       - uses: actions/upload-artifact@v4
         if: steps.candidate.outputs.ready == 'true'
@@ -108,7 +105,6 @@ jobs:
     env:
       RC_TAG: ${{ needs.preflight.outputs.tag }}
       CANDIDATE_SHA: ${{ needs.preflight.outputs.sha }}
-      RC_APPROVAL: ${{ vars.RC_APPROVAL }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4

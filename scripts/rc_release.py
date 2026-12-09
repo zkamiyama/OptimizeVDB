@@ -67,8 +67,9 @@ def verify_installer_report(report, installer, tag, runner, inventory, approval)
     if runner == "windows-2022":
         require(report.get("runtime_provider") == "source-sdk"
                 and report.get("installer_provider") == "inno"
-                and report.get("python_runtime") == "standalone",
-                "Windows RC must use the qualified cross SDK/Inno/private Python")
+                and report.get("python_runtime") == "standalone"
+                and report.get("vc_runtime_provider") == "microsoft-system",
+                "Windows RC must use the qualified cross SDK/Inno/private Python and system VC runtime")
     else:
         require(report.get("runtime_provider") == "qualified-bundle"
                 and report.get("python_runtime") == "pyinstaller",
@@ -90,6 +91,12 @@ def verified_installer(root, tag, runner, approval, sha):
                 "Staged application lock differs")
     if runner == "windows-2022":
         from scripts.python_runtime import verify
+        from scripts.system_vc import assert_no_redistributables, validate_prerequisite, MANIFEST
+        assert_no_redistributables(dist / "OptimizeVDB")
+        prerequisite = validate_prerequisite(compliance.read(notices / MANIFEST))
+        require(dict(prerequisite, name="Microsoft VC14 runtime (system prerequisite)") ==
+                inventory["review"]["components"]["runtime:vc14"],
+                "System VC prerequisite differs from reviewed inventory")
         verify(dist / "OptimizeVDB/python")
         python_lock = root / "packaging/python-runtime-win64.json"
         require(sha256(python_lock) == sha256(notices / python_lock.name),

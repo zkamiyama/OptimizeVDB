@@ -31,6 +31,9 @@ def fixture(tmp_path, monkeypatch):
             for key in ("source:openvdb", "source:openusd", "runtime:python", "runtime:vc14", "tool:inno",
                         "wheel:pyside6-essentials"):
                 components[key] = {"name": key}
+            from scripts.system_vc import PROVIDER, URL, REQUIRED
+            components["runtime:vc14"].update(provider=PROVIDER, url=URL,
+                                              required={name: "14.52.37029.0" for name in REQUIRED})
         review = {"runner": runner, "inputs_sha256": policy["inputs_sha256"],
                   "components": components, "observed_license_files": {}, "payload_paths": ["file"]}
         record = {"schema": 2, "review": review, "inventory_sha256": c.canonical_digest(review),
@@ -38,6 +41,8 @@ def fixture(tmp_path, monkeypatch):
         decisions = {key: {"distribution": "bundled", "reason": "fixture",
                            "license": "MIT", "spdx": "MIT", "notice": "LICENSE.txt",
                            "sources": []} for key in components}
+        if runner == "windows-2022":
+            decisions["runtime:vc14"] = {"distribution": "system", "reason": "Official Microsoft prerequisite"}
         for key in ("conda:app:qt6-main", "wheel:pyside6-essentials"):
             if key in decisions:
                 decisions[key].update(license="LGPL-3.0-only", spdx="LGPL-3.0-only",
@@ -53,8 +58,9 @@ def fixture(tmp_path, monkeypatch):
     return root, policy, inventories, source
 
 
-def test_policy_requires_explicit_digest_and_exact_inputs(tmp_path, monkeypatch):
+def test_policy_uses_checked_in_evidence_without_external_approval(tmp_path, monkeypatch):
     root, policy, _, _ = fixture(tmp_path, monkeypatch)
+    monkeypatch.delenv("RC_APPROVAL", raising=False)
     assert c.load_policy(root) == policy
     with pytest.raises(RuntimeError, match="No reviewed"):
         c.load_policy(root, '{"tag":"legacy"}')
@@ -176,7 +182,7 @@ def test_spdx_is_based_on_reviewed_decisions(tmp_path, monkeypatch):
     bom = c.spdx(inventories[runner], decisions, "a" * 40, root)
     assert bom["spdxVersion"] == "SPDX-2.3"
     assert any(p["licenseConcluded"] == "LGPL-3.0-only" for p in bom["packages"])
-    assert len(bom["packages"]) == len(decisions) + 1
+    assert len(bom["packages"]) == sum(d["distribution"] == "bundled" for d in decisions.values()) + 1
 
 
 def test_draft_is_not_approval(tmp_path, monkeypatch):
@@ -188,7 +194,9 @@ def test_draft_is_not_approval(tmp_path, monkeypatch):
         paths.append(path)
     draft = c.draft(paths, root)
     assert not draft["review_url"] and not draft["sources"]
-    assert all(d["distribution"] is None for p in draft["platforms"].values() for d in p["decisions"].values())
+    assert all(d["distribution"] is None for p in draft["platforms"].values()
+               for key, d in p["decisions"].items() if key != "runtime:vc14")
+    assert draft["platforms"]["windows-2022"]["decisions"]["runtime:vc14"]["distribution"] == "system"
 
 
 def inno_fixture(directory):
@@ -240,3 +248,17 @@ def test_inno_inventory_handles_mixed_case_and_detects_changed_engine(tmp_path):
     (compiler.parent / "Setup.e32").write_bytes(b"")
     with pytest.raises(RuntimeError, match="setup.e32"):
         c.inno_inventory(compiler)
+
+
+def test_windows_policy_rejects_bundled_vc_runtime(tmp_path, monkeypatch):
+    root, policy, inventories, _ = fixture(tmp_path, monkeypatch)
+    runner = "windows-2022"
+    record = inventories[runner]
+    assert c.validate_inventory(record, runner, policy)["runtime:vc14"]["distribution"] == "system"
+    policy["platforms"][runner]["decisions"]["runtime:vc14"]["distribution"] = "bundled"
+    with pytest.raises(RuntimeError, match="system prerequisite"):
+        c.validate_inventory(record, runner, policy)
+    policy["platforms"][runner]["decisions"]["runtime:vc14"]["distribution"] = "system"
+    record["files"]["python/Lib/site-packages/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"] = {"sha256": "b" * 64}
+    with pytest.raises(RuntimeError, match="Microsoft runtime binaries"):
+        c.validate_inventory(record, runner, policy)

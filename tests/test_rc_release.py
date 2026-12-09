@@ -36,6 +36,7 @@ def test_windows_installer_report_bound_to_inventory(tmp_path, monkeypatch):
     report = {"installer": installer.name, "release_tag": TAG, "staged_smoke": "passed",
               "installer_smoke": "passed", "runtime_provider": "source-sdk",
               "installer_provider": "inno", "python_runtime": "standalone",
+              "vc_runtime_provider": "microsoft-system",
               "inventory_sha256": record["inventory_sha256"], **rc.record_file(installer)}
     rc.verify_installer_report(report, installer, TAG, runner, record, policy)
     report["runtime_provider"] = "legacy-pixi"

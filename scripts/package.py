@@ -328,6 +328,10 @@ def main():
               a.sdk_runtime.resolve() if a.sdk_runtime else None,portable=portable,
               native_bundle=a.native_bundle.resolve() if a.native_bundle else None,
               launchers=a.launchers.resolve() if a.launchers else None)
+    prerequisite=None
+    if portable:
+        from scripts.system_vc import prepare_package
+        prerequisite=prepare_package(app)
     # Collect actual staged bytes and third-party notices before creating an
     # installer. Legacy Windows remains development-only and is not reviewed.
     from scripts import release_compliance as compliance
@@ -355,6 +359,8 @@ def main():
             "runtime_provider":"source-sdk" if a.sdk_runtime else ("qualified-bundle" if a.native_bundle else "legacy-pixi"),
             "installer_provider":"inno" if portable else ("nsis" if os.name=="nt" else ("pkgbuild" if MAC else "deb")),
             "python_runtime":"standalone" if portable else "pyinstaller"}
+    if prerequisite is not None:
+        report["vc_runtime_provider"]=prerequisite["provider"]
     if inventory is not None:
         report["inventory_sha256"]=inventory["inventory_sha256"]
         report["inventory_file_sha256"]=digest(DIST/"release-inventory.json")

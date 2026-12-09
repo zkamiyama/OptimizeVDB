@@ -2,7 +2,7 @@ name: Development installer smoke
 on:
   push:
     branches: ['**']
-    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'scripts/release_compliance.py', 'scripts/redistribution_audit.py', 'scripts/audit_provenance.py', 'sdk/**', 'patches/**', 'scripts/patches.py', '.github/workflows/patches.yml', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
+    paths: ['tests/**', 'scripts/cross_windows.py', 'scripts/cross_artifact.py', '.github/workflows/native-sdk.yml', 'native/**', 'CMakeLists.txt', 'scripts/build_native.py', 'scripts/rc_release.py', 'scripts/release_compliance.py', 'scripts/redistribution_audit.py', 'scripts/audit_provenance.py', 'sdk/**', 'patches/**', 'scripts/patches.py', '.github/workflows/patches.yml', 'scripts/build_sdk.py', 'scripts/sdk_layout.py', 'tests/test_sdk_backport.py', '.gitattributes', 'packaging/**', 'scripts/package.py', 'scripts/system_vc.py', 'scripts/native_stage.py', 'scripts/native_bundle.py', 'scripts/build_config.py', 'scripts/python_runtime.py', 'tests/test_native_bundle.py', 'tests/test_python_runtime.py', 'pixi.lock', '.github/workflows/package-only.yml', 'scripts/package_environment.py', 'tests/test_package_environment.py', 'optimizevdb/worker_process.py', 'tests/test_worker_process.py', 'scripts/deb_dependencies.py', 'scripts/windows_dependencies.py', 'scripts/vc_runtime.py', '.github/workflows/package.yml', 'renderer/**', 'pixi.toml', 'optimizevdb/**', 'scripts/render_smoke.py']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -49,7 +49,6 @@ jobs:
         shell: bash
         env:
           RC_TAG: ${{ inputs.rc_tag }}
-          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
         run: python -m scripts.rc_release preflight --tag "$RC_TAG" --sha "$(git rev-parse HEAD)"
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
@@ -101,7 +100,6 @@ jobs:
         shell: bash
         env:
           RC_TAG: ${{ inputs.rc_tag }}
-          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
           OPTIMIZEVDB_TRACE_RENDER: "1"
           OPTIMIZEVDB_CI_BACKTRACE: "1"
         run: |
@@ -139,7 +137,6 @@ jobs:
         shell: bash
         env:
           RC_TAG: ${{ inputs.rc_tag }}
-          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
           MATRIX_OS: ${{ matrix.os }}
         run: pixi run -e package python -m scripts.rc_release bundle --tag "$RC_TAG" --sha "$(git rev-parse HEAD)" --runner "$MATRIX_OS"
       - uses: actions/upload-artifact@v4
@@ -190,7 +187,6 @@ jobs:
           PY
       - name: Hash-check actual evidence, classify obligations and verify source candidates
         env:
-          RC_APPROVAL: ${{ vars.RC_APPROVAL }}
         shell: bash
         run: |
           python -m scripts.redistribution_audit \

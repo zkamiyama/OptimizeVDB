@@ -20,6 +20,10 @@ These are conservative candidate classifications, not legally approved bundled c
 - Inno Setup: the observed 6.7.1 license text grants use (including commercial use) and redistribution subject to preserving notices, origin and marking modified versions. Retain notices, verify third-party code and commercial licensing requests; no unsupported proprietary grant is assumed. [Official Inno Setup](https://jrsoftware.org/inno-setup).
 - Standalone Python, NumPy, Qt, PyInstaller bootloader and embedded libraries are not cleared by the enclosing package's SPDX label.
 
+## Follow-up: Microsoft runtime
+
+The historical inventory above contained private Microsoft runtime DLLs. The selected distribution policy is now to omit them entirely and install the official Microsoft x64 redistributable only when the target system is missing the required versions. The new packaging path rejects direct copies and mangled aliases, including the NumPy wheel's renamed msvcp140 DLL, and records the prerequisite and staging transformation. The next Windows CI must prove the changed package; this historical audit is not evidence that the new installer works or has no remaining VC runtime copies. Microsoft SDK use/transfer conditions and unresolved OSS source/notice obligations are separate.
+
 ## Status
 
 No release authorization has been generated. In particular the audit did not obtain or verify all corresponding-source archives; PyPI/source-host access is unavailable from the local analysis environment. The audit CI attempts source verification on an actual runner and produces exact exceptions for further resolution. Do not bypass the RC gate or represent these candidate classifications as legal certification.

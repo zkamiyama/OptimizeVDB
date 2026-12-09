@@ -31,7 +31,6 @@ jobs:
       WINDOWS_SDK_ACCEPT_LICENSE: ${{ vars.WINDOWS_SDK_ACCEPT_LICENSE || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
       SDK_CACHE_APPROVED: ${{ vars.SDK_CACHE_APPROVED || (github.repository == 'zkamiyama/OptimizeVDB' && github.ref == 'refs/heads/dev/bootstrap' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'true' || '') }}
       RC_TAG: ${{ inputs.rc_tag }}
-      RC_APPROVAL: ${{ vars.RC_APPROVAL }}
       SDK_STAGE: ${{ inputs.stage || 'full' }}
     outputs:
       key: ${{ steps.identity.outputs.key }}
@@ -115,6 +114,9 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+      - name: Reject Microsoft runtime binaries before any cross-runtime upload
+        if: env.SDK_STAGE == 'full'
+        run: pixi run -e cross-build python -m scripts.system_vc --check-tree build/cross-windows
       - name: Seal transfer archive (no Microsoft development SDK or installer)
         if: env.SDK_STAGE == 'full'
         id: archive
@@ -160,7 +162,6 @@ jobs:
       OPTIMIZEVDB_TRACE_RENDER: '1'
       OPTIMIZEVDB_CI_BACKTRACE: '1'
       RC_TAG: ${{ inputs.rc_tag }}
-      RC_APPROVAL: ${{ vars.RC_APPROVAL }}
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.11.3

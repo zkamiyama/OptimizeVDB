@@ -141,6 +141,11 @@ def classify(key, item, review, notices, provenance, ports):
                  "conda:renderer:libopensubdiv"}:
         status = "specific-terms-review"
         requirements.append("TOST/third-party notices and compiled component compatibility")
+    elif key == "runtime:vc14" and item.get("provider") == "microsoft-system":
+        from scripts.system_vc import validate_prerequisite
+        validate_prerequisite(item)
+        status = "external-system-prerequisite"
+        requirements = ["Microsoft official installer, compatible system files, no bundled VC runtime"]
     elif key in {"runtime:vc14", "vcpkg:opengl"}:
         status = "vendor-entitlement-required"
         requirements.append("Microsoft SDK/redistributable terms and exact distributed files")

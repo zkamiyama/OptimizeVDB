@@ -60,6 +60,6 @@ For the new source-built C++ dependency SDK and its independent USD Stage / rend
 
 ### Optimized packaging
 
-The normal Windows development installer now uses Inno Setup and an isolated portable CPython runtime. See [Build and packaging pipeline](docs/build-pipeline.md) for exact native artifact qualification, cache approval, and packaging-only builds.
+The normal Windows development installer uses Inno Setup and an isolated portable CPython runtime. It does not redistribute Microsoft VC++ runtime binaries: a compatible installed x64 runtime is reused, otherwise Setup obtains the signed official Microsoft installer (internet access and administrator permission may be required for that prerequisite). See [Build and packaging pipeline](docs/build-pipeline.md) for exact native artifact qualification, cache approval, and packaging-only builds.
 
 Windows x64 is cross-built on Linux and qualified/packaged on Windows. See [Windows cross-build](docs/windows-cross-build.md) for owner approvals, cache and target evidence. The new cross pipeline must pass before release.

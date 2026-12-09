@@ -30,7 +30,7 @@ The GPU workflow requires an already provisioned runner labeled self-hosted, opt
 
 ## Release gate
 
-The GitHub repository is public. Do not upload installer payloads, GPU SDKs, or create public GitHub releases until the owner selects the project license and reviews bundled Qt/PyInstaller/OpenUSD/Cycles/OpenVDB and transitive license obligations. Dependency JSON and lock files are evidence for review, not a finished SBOM or redistribution clearance. CPU package CI uploads only reports/dependency metadata. Signing and macOS notarization require owner-provided credentials and approval. No signing keys are requested or created.
+The GitHub repository is public. Do not upload installer payloads or GPU SDKs, or create public GitHub releases until the checked-in evidence policy establishes compliance for bundled Qt/PyInstaller/OpenUSD/Cycles/OpenVDB and transitive dependencies. GPLv3 is already selected. No separate per-release owner approval variable is required. Dependency JSON and lock files are evidence for review, not a finished SBOM or redistribution clearance. CPU package CI uploads only reports/dependency metadata. Signing and macOS notarization require owner-provided credentials and approval. No signing keys are requested or created.
 
 Real EmberGen cache benchmarks, supported DCC versions, actual clean-machine installation and hardware tests are mandatory before stable distribution.
 
