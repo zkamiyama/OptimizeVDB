@@ -214,3 +214,50 @@ jobs:
           test -n "$result"
           printf 'Published: %s\n' "$result"
           printf '## Published experimental RC\n\n[%s](%s)\n\nCommit: `%s`\n\nAll CI and installer qualification gates passed. Owner real-machine testing takes place after publication.\n' "$RC_TAG" "$result" "$CANDIDATE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  # The compliance gate may be incomplete even though all three native
+  # installers were successfully tested. Give the repository owner private
+  # real-machine test assets without asserting that they are public-redistributable.
+  owner-preview:
+    name: Private draft installer release (not publicly redistributed)
+    needs: [audit, preflight]
+    if: always() && needs.audit.result == 'success' && needs.preflight.result == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: preview-installer-*
+          path: preview-download
+          merge-multiple: true
+      - name: Reverify all three installer SHA-256 values and independent smoke reports
+        run: python -m scripts.preview_release assemble --directory preview-download --sha "${{ github.sha }}" --out preview-assets --notes preview-notes.md
+      - name: Create private draft Release only
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="${{ github.sha }}"
+          tag="v0.1.0-technical.${sha:0:12}"
+          # Never mutate an existing release, draft, or Git tag.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Technical preview already exists: $tag"
+            exit 1
+          fi
+          gh release create "$tag" --target "$sha" --draft --prerelease --latest=false \
+            --title "OptimizeVDB $tag (owner testing only)" \
+            --notes-file preview-notes.md preview-assets/*
+          url=$(gh release view "$tag" --json url,isDraft --jq 'select(.isDraft) | .url')
+          test -n "$url"
+          echo "Owner-only draft with verified installers: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "This draft must NOT be published publicly while the redistribution audit is incomplete." >> "$GITHUB_STEP_SUMMARY"

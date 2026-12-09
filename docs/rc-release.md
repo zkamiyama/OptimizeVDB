@@ -57,3 +57,20 @@ Publish revalidates all candidate/platform/policy manifests, installer SHA-256, 
 Three installers, per-platform SPDX 2.3 SBOMs and build evidence (full staged payload hashes, source provenance, notices and dependency inventories), redistribution-notices.zip, exact OptimizeVDB source, each actual patched Cycles source tree and source record, approved external corresponding-source archives, and SHA256SUMS.txt. The installers themselves include reviewed notices and replacement/relinking instructions. The SBOM identifies the reviewed bundled components; the automated candidate inventory is conservative, not a forensic package-to-file attribution proof. The policy cannot decide legal compliance. No GPU, signed/notarized, stable production VDB/DCC, or clean-machine macOS Installer certification is implied. A passing CI is not a legal opinion or stable-release signoff.
 
 Do not bypass any gate to make an RC pass.
+
+## Owner-only real-machine test assets (not public release)
+
+On main, the RC workflow builds and smoke-tests all three installers before the
+redistribution decision. A successful redistribution preflight goes through the
+existing strict public prerelease path with corresponding sources and notices.
+If the preflight fails but all three installer qualification jobs succeed, the
+workflow instead exports those exact installers, binds each to its SHA-256 and
+successful package-report inventory, then creates a **draft** GitHub Release
+named `v0.1.0-technical.<commit12>`. Draft releases are visible to repository
+maintainers only and are not public releases. The draft is specifically for
+owner real-machine testing, NOT distribution or license clearance. Neither
+changing the tag nor running a machine test converts the draft into an
+authorized public release; resolving source/notice obligations remains necessary.
+
+The draft never reuses or forges the reviewed release policy. The public RC
+cannot proceed while the audit reports unresolved evidence.

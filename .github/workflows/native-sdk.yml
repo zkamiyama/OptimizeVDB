@@ -15,6 +15,9 @@ on:
       generated_policy:
         type: boolean
         default: false
+      prepare_rc_policy:
+        type: boolean
+        default: false
 env:
   PIXI_LOCKED: 'true'
 permissions:
@@ -204,6 +207,18 @@ jobs:
           pixi run -e cross-test python -m scripts.package "${args[@]}"
       - name: Bind successful target execution and installer proof to exact cross artifact
         run: pixi run -e cross-test python -m scripts.cross_windows record-installer
+      - name: Export actual Windows installer for owner-only technical preview
+        if: inputs.prepare_rc_policy == true && env.RC_TAG == ''
+        shell: bash
+        run: pixi run -e cross-test python -m scripts.preview_release export --runner windows-2022 --sha "${{ github.sha }}"
+      - uses: actions/upload-artifact@v4
+        if: inputs.prepare_rc_policy == true && env.RC_TAG == ''
+        with:
+          name: preview-installer-windows-2022
+          path: preview-out/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - name: Collect qualified and reviewed Windows RC assets
         if: env.RC_TAG != ''
         shell: bash
