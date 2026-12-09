@@ -31,6 +31,7 @@ SOURCE_HOSTS = frozenset({
     "xorg.freedesktop.org", "gitlab.gnome.org", "www.videolan.org", "code.videolan.org",
     "download.videolan.org", "bitbucket.org", "www.cairographics.org",
     "cairographics.org", "download.sourceforge.net", "ftp.osuosl.org", "mirrors.ocf.berkeley.edu",
+    "www.sqlite.org", "dbus.freedesktop.org", "ftp.gnome.org", "download.gnome.org",
 })
 MAX_SOURCE_BYTES = 2 * 1024**3
 TOTAL_SOURCE_BYTES = 8 * 1024**3
@@ -221,7 +222,7 @@ def approved_source_url(url, *, sourceforge_mirror=False):
         return False
 
 
-def source_recipe(evidence):
+def source_recipe(evidence, platform=None):
     """Consume exact rendered metadata; never execute recipes or Jinja."""
     if evidence.get("status") != "exact-prefix-record" or not evidence.get("rendered_recipe"):
         return [], "exact rendered recipe missing"
@@ -304,16 +305,31 @@ def source_recipe(evidence):
         if not isinstance(urls, list) or not hashes:
             return [], "source not pinned by a package-recipe digest"
         allowed = []
+        excluded_platform_source = False
         for url in urls:
             if not isinstance(url, str):
                 continue
             p = urlparse(url)
+            # Some Linux/macOS Qt recipe variants describe a Windows-only
+            # software-OpenGL .7z input; no such file is compiled or shipped.
+            if (platform in {"ubuntu-24.04", "macos-15"}
+                    and folder == "opengl32sw" and p.path.endswith(".7z")):
+                excluded_platform_source = True
+                continue
             if p.scheme == "http":
                 url = urlunparse(p._replace(scheme="https"))
+            p = urlparse(url)
+            if p.hostname == "ftp.gnome.org" and p.path.startswith("/pub/gnome/"):
+                url = "https://download.gnome.org/" + p.path.removeprefix("/pub/gnome/")
+            if p.hostname == "bitbucket.org" and p.path == "/multicoreware/x265_git/downloads/x265_3.5.tar.gz":
+                # The owner migrated the identical historical release asset.
+                url = "https://github.com/Multicorewareinc/x265/releases/download/3.5/x265_3.5.tar.gz"
             if approved_source_url(url) and urlparse(url).path.lower().endswith(
                     (".zip", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")):
                 allowed.append(url)
         if not allowed:
+            if excluded_platform_source:
+                continue
             return [], "source origin/format requires explicit review"
         records.append({"urls": allowed, "hashes": hashes, "patches": patches, "folder": folder})
     return records, None
@@ -388,7 +404,10 @@ def qt_official_sha256(url):
             if suffix == ".sha256":
                 match = re.fullmatch(r"\s*([a-fA-F0-9]{64})(?:\s+\*?[^\r\n]+)?\s*", text)
             else:
-                match = re.search(r"(?i)SHA[- ]?256(?:\s*Sum)?\s*[:=]\s*(?:<[^>]+>\s*)*([a-f0-9]{64})\b", text)
+                import html
+                readable = re.sub(r"<[^>]*>", " ", html.unescape(text))
+                readable = " ".join(readable.split())
+                match = re.search(r"(?i)SHA[- ]?256(?:\s*(?:Sum|Hash))?\s*[:=]\s*([a-f0-9]{64})\b", readable)
             if match:
                 return match.group(1).lower()
         except (OSError, UnicodeError, ValueError):
@@ -411,7 +430,11 @@ def qt_wheel_sources(item):
         sha = qt_official_sha256(url)
         if not sha:
             return [], f"Official Qt source SHA-256 unavailable: {url}"
-        records.append({"urls": [url], "hashes": {"sha256": sha}, "patches": [], "folder": None})
+        # Match the publisher SHA-256 while fetching from a deterministic
+        # official mirror, avoiding dynamic redirect destinations.
+        mirror_url = url.replace("https://download.qt.io/", "https://ftp.fau.de/qtproject/")
+        records.append({"urls": [mirror_url, url], "hashes": {"sha256": sha},
+                        "patches": [], "folder": None})
     return records, None
 
 
@@ -524,15 +547,16 @@ def audit(directories, output, registry=None, fetch=False, root=c.ROOT, historic
         rows = []
         for key, item in sorted(review["components"].items()):
             row = classify(key, item, review, component_notices(review, key), provenance, ports)
-            if (row["status"] in {"source-or-license-choice-required", "specific-terms-review"}
-                    and key.startswith("conda:") and runner != "windows-2022"):
+            if (row["status"] in {"source-or-license-choice-required", "specific-terms-review",
+                                   "license-evidence-required"}
+                    and key.startswith("conda:") and runner != "windows-2022"
+                    and row.get("owned_input_files") != []):
                 evidence = provenance.get("conda", {}).get(key, {})
-                sources, error = source_recipe(evidence)
+                sources, error = source_recipe(evidence, runner)
                 row["source_candidates"], row["source_plan_error"] = sources, error
                 row["recipe_files"] = evidence.get("recipe_files", {})
                 if fetch and (row.get("owned_input_files") or
-                        (row.get("owned_input_files") is None and row["possible_payload_files"]) or
-                        key.endswith((":pyside6", ":qt6-main", ":pyinstaller", ":pyinstaller-hooks-contrib", ":openusd"))):
+                        (row.get("owned_input_files") is None and row["possible_payload_files"])):
                     for source in sources:
                         identity = c.canonical_digest(source)
                         if identity not in source_cache:

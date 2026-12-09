@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from email.parser import Parser
 from pathlib import Path, PurePosixPath
+import posixpath
 import json
 import zipfile
 
@@ -29,9 +30,10 @@ def conda_metadata(prefix, label, components, payload_paths, recipes=None, origi
             result[key] = {"status": "prefix-record-mismatch"}
             continue
         source = data.get("extracted_package_dir") or (data.get("link") or {}).get("source")
-        owned = {p.replace("\\", "/") for p in data.get("files", [])}
+        owned = {posixpath.normpath(p.replace("\\", "/")) for p in data.get("files", [])}
         evidence = {"status": "exact-prefix-record", "package_sha256": data.get("sha256"),
-                    "owned_input_files": sorted(owned & origins) if origins is not None else None,
+                    "owned_input_files": sorted(owned & {posixpath.normpath(p) for p in origins})
+                                         if origins is not None else None,
                     "package_file_roles": {
                         "native": sum(p.endswith((".a", ".lib", ".o", ".obj", ".h", ".hpp", ".hxx", ".inl", ".cuh"))
                                       for p in owned),
@@ -125,6 +127,8 @@ def collect(app, runner, prefixes, record, output):
         origins = c.read(app / "notices/native-conda-origins.json")
         origins["app"] = sorted(set(origins["app"]) | set(c.read(
             output.parent.parent / "build/pyinstaller-conda-origins.json")))
+        origins = {label: sorted({posixpath.normpath(p) for p in paths})
+                   for label, paths in origins.items()}
     recipe_archive = output.with_name("audit-recipes.zip")
     with zipfile.ZipFile(recipe_archive, "w", compression=zipfile.ZIP_DEFLATED) as recipes:
         for label, prefix in prefixes:

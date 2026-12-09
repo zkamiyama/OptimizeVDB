@@ -74,9 +74,12 @@ def origin_path(prefix, path, origins):
     if origins is None:
         return
     prefix = prefix.resolve()
-    for source in (path.absolute(), path.resolve()):
-        if source.is_relative_to(prefix) and source.is_file():
-            origins.add(source.relative_to(prefix).as_posix())
+    # Preserve the *normalized* target path. macOS otool dependency paths
+    # frequently contain bin/../lib and sometimes nested ../ segments.
+    # Those are aliases, not missing package ownership.
+    source = path.resolve()
+    if source.is_relative_to(prefix) and source.is_file():
+        origins.add(source.relative_to(prefix).as_posix())
 
 
 def stage_usd_plugins(prefix,destination,origins=None):

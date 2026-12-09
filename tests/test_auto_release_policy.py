@@ -53,3 +53,45 @@ def test_expression_alternative_and_conjunction():
     assert license_choices("BSD-3-Clause OR GPL-2.0-only")["selected"] == "BSD-3-Clause"
     assert license_choices("MIT AND LGPL-3.0-only")["obligation"] == "source"
     assert license_choices("MIT AND LicenseRef-unknown") is None
+
+
+def test_conda_unowned_package_does_not_require_installer_notice(tmp_path):
+    from scripts.auto_release_policy import decision_for
+    row = {"component": "conda:app:graphite2", "owned_input_files": [], "status": "source-or-license-choice-required",
+           "notice_sha256": {}, "requirements": [], "license_choice": None}
+    package = {"name": "graphite2", "sha256": "a"*64}
+    provenance = {"conda": {"conda:app:graphite2": {"status": "exact-prefix-record"}}}
+    record = {"review": {"payload_paths": ["OptimizeVDB", "_internal/libQt6Core.so.6"], "components": {}}}
+    decision, sources = decision_for(row, package, "ubuntu-24.04", record, provenance, {}, tmp_path)
+    assert decision["distribution"] == "build-only"
+    assert sources == {}
+
+
+def test_qt_source_recipe_ignores_windows_only_mesa_on_unix():
+    from scripts import redistribution_audit as a
+    import pytest
+    pytest.importorskip("yaml")
+    evidence = {"status": "exact-prefix-record", "rendered_recipe":
+        "source:\\n"
+        "  - url: https://ftp.fau.de/qtproject/official_releases/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz\\n"
+        "    md5: c15b83ce17cb804cc71ec054afc5c87e\\n"
+        "  - url: https://download.qt.io/development_releases/prebuilt/llvmpipe/windows/opengl32sw-64-mesa_12_0_rc2.7z\\n"
+        "    sha256: 2a0d2f92c60e0962ef5f6039d3793424c6f39e49ba27ac04a5b21ca4ae012e15\\n"
+        "    target_directory: opengl32sw\\n"}
+    src, error = a.source_recipe(evidence, "ubuntu-24.04")
+    assert error is None and len(src) == 1
+    assert src[0]["hashes"]["md5"] == "c15b83ce17cb804cc71ec054afc5c87e"
+
+
+def test_qt_official_mirror_list_hash_normalization(monkeypatch):
+    from scripts import redistribution_audit as a
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, n): return b"<div><th>SHA-256 Hash:</th><td><code>" + (b"a" * 64) + b"</code></td></div>"
+    class Opener:
+        def open(self, url, timeout):
+            if url.endswith(".sha256"): raise OSError("not available")
+            return Response()
+    monkeypatch.setattr(a.urllib.request, "build_opener", lambda *a: Opener())
+    assert a.qt_official_sha256("https://download.qt.io/release.tar.xz") == "a" * 64

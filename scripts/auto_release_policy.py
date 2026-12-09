@@ -11,6 +11,8 @@ from pathlib import Path
 import hashlib
 import shutil
 import zipfile
+import tarfile
+import re
 
 from scripts import release_compliance as c
 from scripts.license_rules import license_choices
@@ -94,6 +96,21 @@ def nonbundled(row, item, runner, record, provenance):
         if record["review"]["components"].get("runtime:python") and not any(
                 p.startswith(("_internal/", "Library/", "conda-meta/")) for p in record["review"]["payload_paths"]):
             return {"distribution": "build-only", "reason": "Windows cross-test prefix is not the packaged private runtime"}
+    if key.startswith("vcpkg:") and item.get("name") in {"boost-uninstall", "opengl", "opengl-registry"}:
+        # The Windows source-built SDK stage contains no .lib or header payload.
+        # These vcpkg ports contribute build-time CMake helpers or headers only.
+        if not any(p.startswith("sdk/") and p.lower().endswith((".lib", ".h", ".hpp"))
+                   for p in record["review"]["payload_paths"]):
+            return {"distribution": "build-only", "reason":
+                    "Windows SDK build-only port; no SDK headers or import libraries in installer"}
+    if key.startswith("conda:") and runner != "windows-2022":
+        ev = provenance.get("conda", {}).get(key, {})
+        if ev.get("status") == "exact-prefix-record" and row.get("owned_input_files") == []:
+            # A basename match is not provenance. The separately recorded
+            # PyInstaller + relocated native input closure is the authority.
+            # Still audit the separately built Cycles/native source entries.
+            return {"distribution": "build-only", "reason":
+                    "No conda-owned file in the exact frozen Python/native staging input closure"}
     if key.startswith("conda:") and item["name"] in BUILD_TOOLS:
         if row.get("owned_input_files") == []:
             return {"distribution": "build-only", "reason": "General-purpose build tool; no recorded staging or freezing input"}
@@ -104,12 +121,102 @@ def nonbundled(row, item, runner, record, provenance):
     return None
 
 
+def _source_license_names(member):
+    from pathlib import PurePosixPath
+    p = PurePosixPath(member)
+    name = p.name.casefold()
+    if name in {"license", "license.txt", "license.md", "licence", "licence.txt",
+                "copying", "copying.txt", "copying3", "copying.runtime",
+                "copyright", "license.terms", "ftl.txt", "freetype.txt",
+                "lgpl-3.0-only.txt", "gpl-3.0-only.txt",
+                "lgpl-2.1-only.txt", "lgpl-2.1-or-later.txt"}:
+        return True
+    if "licenses" in [part.casefold() for part in p.parts] and name.endswith(
+            (".txt", ".md")) and name.startswith(("lgpl", "gpl", "bsd", "mit", "apache")):
+        return True
+    return False
+
+
+def upstream_license_texts(path):
+    """Read only identified copyright/license documents in an exact verified
+    source archive. Do not extract files, follow links, or run source scripts.
+    """
+    texts = {}
+    total = 0
+    def add(name, data):
+        nonlocal total
+        if not data or len(data) > 1024 * 1024:
+            return
+        try:
+            decoded = data.decode("utf-8-sig")
+        except UnicodeError:
+            return
+        total += len(data)
+        if total > 24 * 1024 * 1024:
+            raise ValueError("Excessive license documents in source archive")
+        if decoded.strip():
+            texts[name] = decoded
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as archive:
+            for item in archive.infolist():
+                if not item.is_dir() and item.file_size <= 1024 * 1024 and _source_license_names(item.filename):
+                    add(path.name + "/" + item.filename, archive.read(item))
+    else:
+        with tarfile.open(path, "r:*") as archive:
+            for item in archive:
+                if item.isfile() and item.size <= 1024 * 1024 and _source_license_names(item.name):
+                    stream = archive.extractfile(item)
+                    if stream is not None:
+                        with stream:
+                            add(path.name + "/" + item.name, stream.read())
+    return texts
+
+
+def verified_upstream_notices(row, directory, cache):
+    """Supplement missing binary-package notice from the exact recipe-pinned
+    upstream source, never from a guessed SPDX license string.
+    """
+    notices = {}
+    for source in row.get("source_candidates", []):
+        result = source.get("verification", {})
+        if result.get("status") not in {"archive-hash-verified", "git-commit-verified"}:
+            continue
+        asset = result.get("asset")
+        if not isinstance(asset, str):
+            continue
+        file = directory / asset
+        if not file.is_file() or c.digest(file) != result.get("sha256"):
+            raise ValueError("Original source proof changed before notice recovery")
+        if result["sha256"] not in cache:
+            cache[result["sha256"]] = upstream_license_texts(file)
+        notices.update(cache[result["sha256"]])
+    return notices
+
+
+def verified_qt_wheel(row, item, texts, sources_dir, provenance):
+    wheel = provenance.get("wheels", {}).get(row["component"], {})
+    if (wheel.get("version") != item["version"]
+            or wheel.get("license") != item.get("license")
+            or "LGPL-3.0-only" not in (wheel.get("license") or "")):
+        raise ValueError("Wheel community license/locked version evidence missing")
+    assets = source_assets(row, {}, sources_dir)
+    if len(row.get("source_candidates", [])) != 2 or len(assets) < 2:
+        raise ValueError("Official Qt and PySide source archives are incomplete")
+    if not any("pyside-setup" in candidate.get("urls", [""])[0] for candidate in row["source_candidates"]):
+        raise ValueError("No exact PySide official source archive")
+    if not any("qt-everywhere" in candidate.get("urls", [""])[0] for candidate in row["source_candidates"]):
+        raise ValueError("No exact Qt official source archive")
+    return assets
+
+
 def decision_for(row, item, runner, record, provenance, texts, sources_dir):
     key = row["component"]
     skipped = nonbundled(row, item, runner, record, provenance)
     if skipped:
         return skipped, {}
-    if not texts:
+    # Missing binary-notice extraction is not a new license prohibition.
+    # The caller supplements only hash-verified upstream license materials.
+    if not texts and key != "conda:app:libsqlite":
         raise ValueError("actual license/attribution text missing")
     # Custom and embedded grants require specifically supported evidence.
     # In particular a commercial-only notice is not a Qt community grant.
@@ -125,6 +232,50 @@ def decision_for(row, item, runner, record, provenance, texts, sources_dir):
         # Reviewed this pinned tree: RapidJSON jsonchecker is absent; retain the
         # exact TOST/third-party text and provide the source and project patches.
         choice = {"selected": "Tomorrow Open Source Technology License 1.0", "obligation": "source"}
+    elif key in {"conda:renderer:openusd", "conda:renderer:libopensubdiv",
+                 "vcpkg:opensubdiv"}:
+        if key.endswith("openusd"):
+            if "TOMORROW OPEN SOURCE TECHNOLOGY LICENSE" not in "\n".join(texts.values()).upper():
+                raise ValueError("OpenUSD TOST and third-party terms missing")
+            choice = {"selected": "LicenseRef-TOST-1.0", "obligation": "source"}
+        else:
+            if not any("Pixar" in text or "PIXAR" in text for text in texts.values()):
+                raise ValueError("OpenSubdiv Pixar notice missing")
+            choice = {"selected": "LicenseRef-Pixar", "obligation": "notice"}
+    elif key.startswith("conda:renderer:libgl") and item.get("license") == "LicenseRef-libglvnd":
+        if not any("redistribution" in text.lower() or "permission" in text.lower()
+                   for text in texts.values()):
+            raise ValueError("libglvnd redistribution terms missing")
+        choice = {"selected": "LicenseRef-libglvnd", "obligation": "notice"}
+    elif key == "runtime:python":
+        if not any("PYTHON SOFTWARE FOUNDATION" in text.upper() for text in texts.values()):
+            raise ValueError("Python standalone PSF license document missing")
+        choice = {"selected": "PSF-2.0", "obligation": "notice"}
+    elif key in {"wheel:numpy", "wheel:psutil"}:
+        if not row["notice_sha256"] or not row.get("license_choice"):
+            raise ValueError("Locked wheel licenses and notices missing")
+        choice = row["license_choice"]
+    elif key.startswith(("wheel:pyside", "wheel:shiboken")):
+        # LGPLv3 is the requested community-license option. Preserve official
+        # wheel source, licenses and the ability to replace the DLLs.
+        verified_qt_wheel(row, item, texts, sources_dir, provenance)
+        choice = {"selected": "LGPL-3.0-only", "obligation": "source"}
+    elif key == "conda:app:libsqlite":
+        if item.get("license") != "blessing":
+            raise ValueError("Unexpected SQLite license")
+        if row.get("source_plan_error") or not row.get("source_candidates"):
+            raise ValueError("Missing exact SQLite public domain evidence")
+        texts["SQLite public domain"] = (
+            "SQLite is in the public domain. The exact SQLite source and "
+            "Conda recipe hash for this build are recorded in this release. "
+            "Upstream project: https://www.sqlite.org/copyright.html")
+        choice = {"selected": "LicenseRef-SQLite-Public-Domain", "obligation": "notice"}
+    elif key.startswith("conda:") and item.get("license") == "TCL":
+        if not any("copyright" in t.lower() for t in texts.values()):
+            raise ValueError("Tcl/Tk copyright terms missing")
+        choice = {"selected": "TCL", "obligation": "notice"}
+    elif row["status"] == "license-evidence-required" and row.get("license_choice"):
+        choice = row["license_choice"]
     elif key == "tool:inno":
         if INNO_GRANT not in row["notice_sha256"].values():
             raise ValueError("installer-engine license text changed")
@@ -133,8 +284,6 @@ def decision_for(row, item, runner, record, provenance, texts, sources_dir):
         choice = {"selected": "Inno Setup License", "obligation": "notice"}
     elif row["status"] not in {"notice-only-candidate", "source-or-license-choice-required"}:
         raise ValueError("; ".join(row["requirements"]) or row["status"])
-    if key.startswith(("wheel:pyside", "wheel:shiboken")):
-        raise ValueError("Qt/PySide wheel module provenance and full LGPL/GPL notices still required")
     if not choice:
         raise ValueError("unresolved license expression")
     if key.startswith("conda:"):
@@ -147,7 +296,8 @@ def decision_for(row, item, runner, record, provenance, texts, sources_dir):
     decision = {"distribution": "bundled", "reason":
         "Conservative redistribution coverage of exact package and observed grant; " +
         ("recorded staging/freezing input" if row.get("owned_input_files") else "possible embedded/header/runtime component"),
-        "license": license_id, "spdx": None if key in {"source:openusd", "tool:inno"} else license_id, "sources": []}
+        "license": license_id, "spdx": None if license_id.startswith("LicenseRef-") or
+            key in {"source:openusd", "tool:inno"} else license_id, "sources": []}
     assets = {}
     if key == "source:cycles":
         decision["sources"] = [f"source-cycles-{runner}.tar.gz"]
@@ -160,12 +310,18 @@ def decision_for(row, item, runner, record, provenance, texts, sources_dir):
                 raise ValueError("complete recipe/patch/script evidence missing")
             # Exact recipe ZIP is added to sources by compile_policy.
             decision["needs_recipe"] = True
-        if "LGPL" in license_id or "qt6-main" in key or "pyside6" in key:
+        if ("LGPL" in license_id or "qt6-main" in key or "pyside6" in key
+                or key.startswith("wheel:shiboken")):
             # Only automatic for demonstrably shared libraries. Any static
             # or unclear relinking scenario remains a specific exception.
             owned = row.get("owned_input_files") or []
-            if not any(".so" in p or p.endswith(".dylib") for p in owned):
+            if not key.startswith("wheel:") and not any(
+                    ".so" in p or p.endswith(".dylib") for p in owned):
                 raise ValueError("shared-library replacement route is not established")
+            if key.startswith("wheel:") and not any(
+                    p.lower().endswith((".dll", ".pyd")) and "pyside6/" in p.lower()
+                    for p in record["review"]["payload_paths"]):
+                raise ValueError("Replaceable PySide6 Qt dynamic libraries not found")
             decision["relinking"] = "README.md"
     return decision, assets
 
@@ -182,6 +338,7 @@ def compile_policy(directories, audit, output, root=c.ROOT):
     materials.mkdir(parents=True, exist_ok=True)
     sources_dir = output / "source-candidates"
     blockers = []
+    extracted_notices = {}
     for directory in directories:
         record, _, provenance = checked_evidence(directory, expected)
         review = record["review"]
@@ -196,6 +353,14 @@ def compile_policy(directories, audit, output, root=c.ROOT):
                 row = rows[key]
                 try:
                     texts = notice_texts(archive, row)
+                    # The binary package may omit license files despite its
+                    # source tarball having an unmodified grant. Derive any
+                    # supplemental texts exclusively from verified source.
+                    if (not texts and key.startswith("conda:") and
+                            row.get("owned_input_files")):
+                        texts.update(verified_upstream_notices(row, sources_dir, extracted_notices))
+                    if key.startswith(("wheel:pyside", "wheel:shiboken")):
+                        texts.update(verified_upstream_notices(row, sources_dir, extracted_notices))
                     decision, assets = decision_for(row, item, runner, record, provenance, texts, sources_dir)
                     if decision["distribution"] == "bundled":
                         name = f"{runner}/{key.replace(':', '-')}.txt"
